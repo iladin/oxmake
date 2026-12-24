@@ -1,0 +1,322 @@
+[
+ {
+  "id": "content-hash",
+  "title": "Content hashing",
+  "group": "Rebuild less",
+  "blurb": "A file only counts as changed when its bytes change. Checking out a branch and back rebuilds nothing, and a rebuild that produces the same output stops there.",
+  "make": ".CONTENT_HASH:\n\napp: main.o util.o\n\tcc -o $@ $^\n%.o: %.c util.h\n\tcc -c -o $@ $<",
+  "runs": [
+   [
+    "oxmake",
+    "cc -c -o main.o main.c\ncc -c -o util.o util.c\ncc -o app main.o util.o"
+   ],
+   [
+    "touch main.c && oxmake",
+    "oxmake: 'app' is up to date."
+   ],
+   [
+    "echo \"/* note */\" >> main.c && oxmake",
+    "cc -c -o main.o main.c"
+   ]
+  ]
+ },
+ {
+  "id": "track-recipes",
+  "title": "Recipe tracking",
+  "group": "Rebuild less",
+  "blurb": "Make ignores a changed flag until you run make clean. With this on, a target rebuilds when its own command changes.",
+  "make": ".TRACK_RECIPES:\n\napp: main.o util.o\n\tcc -o $@ $^\n%.o: %.c\n\tcc $(CFLAGS) -c -o $@ $<",
+  "runs": [
+   [
+    "oxmake",
+    "cc  -c -o main.o main.c\ncc  -c -o util.o util.c\ncc -o app main.o util.o"
+   ],
+   [
+    "oxmake",
+    "oxmake: 'app' is up to date."
+   ],
+   [
+    "oxmake CFLAGS=-O2",
+    "cc -O2 -c -o main.o main.c\ncc -O2 -c -o util.o util.c\ncc -o app main.o util.o"
+   ]
+  ]
+ },
+ {
+  "id": "cache",
+  "title": "Build cache",
+  "group": "Rebuild less",
+  "blurb": "Outputs already built from the same inputs and command come back from disk. The key does not include the compiler version, so clear the cache when you upgrade.",
+  "make": ".CACHE: %.o\n\napp: main.o util.o\n\tcc -o $@ $^\n%.o: %.c util.h\n\tcc -c -o $@ $<\nclean:\n\trm -f app *.o",
+  "runs": [
+   [
+    "oxmake",
+    "cc -c -o main.o main.c\ncc -c -o util.o util.c\ncc -o app main.o util.o"
+   ],
+   [
+    "oxmake clean",
+    "rm -f app *.o"
+   ],
+   [
+    "oxmake",
+    "cached main.o\ncached util.o\ncc -o app main.o util.o"
+   ]
+  ]
+ },
+ {
+  "id": "depfile",
+  "title": "Header dependencies",
+  "group": "Rebuild less",
+  "blurb": "Reads the dependency files your compiler writes. No include line, no sed, and deleting a header causes a rebuild instead of an error.",
+  "make": "app: main.o util.o\n\tcc -o $@ $^\n\n%.o: .DEPFILE = $*.d\n%.o: %.c\n\tcc -MMD -c -o $@ $<",
+  "runs": [
+   [
+    "oxmake",
+    "cc -MMD -c -o main.o main.c\ncc -MMD -c -o util.o util.c\ncc -o app main.o util.o"
+   ],
+   [
+    "echo \"int extra(void);\" >> util.h && oxmake",
+    "cc -MMD -c -o main.o main.c\ncc -MMD -c -o util.o util.c\ncc -o app main.o util.o"
+   ]
+  ]
+ },
+ {
+  "id": "mkdirs",
+  "title": "Output directories",
+  "group": "Control recipes",
+  "blurb": "Creates the directory each target lives in before running its recipe.",
+  "make": ".MKDIRS:\n\nbuild/docs/en/index.txt:\n\techo hello > $@",
+  "runs": [
+   [
+    "oxmake",
+    "echo hello > build/docs/en/index.txt"
+   ],
+   [
+    "find build",
+    "build\nbuild/docs\nbuild/docs/en\nbuild/docs/en/index.txt"
+   ]
+  ]
+ },
+ {
+  "id": "timeout",
+  "title": "Timeouts",
+  "group": "Control recipes",
+  "blurb": "Stops a stuck recipe, and everything it started, after a time you set.",
+  "make": "test: .TIMEOUT = 1s\ntest:\n\tsleep 600",
+  "runs": [
+   [
+    "oxmake",
+    "sleep 600\noxmake: *** [Makefile:3: test] Timed out after 1.0s"
+   ]
+  ]
+ },
+ {
+  "id": "retries",
+  "title": "Retries",
+  "group": "Control recipes",
+  "blurb": "Runs a flaky line again, waiting a little longer each time.",
+  "make": "fetch: .RETRIES = 2\nfetch:\n\t@./flaky-download",
+  "runs": [
+   [
+    "oxmake",
+    "connection reset\noxmake: [fetch] './flaky-download' failed; retry 1 of 2\nconnection reset\noxmake: [fetch] './flaky-download' failed; retry 2 of 2\ndownloaded"
+   ]
+  ]
+ },
+ {
+  "id": "pool",
+  "title": "Job pools",
+  "group": "Control recipes",
+  "blurb": "Caps how many jobs of one kind run at once, so eight links do not run you out of memory while compiles stay parallel.",
+  "make": ".POOL.link = 1\n\nall: app1 app2 app3\napp%: .POOL = link\napp%:\n\t@echo \"start $@\"; sleep 0.1; echo \"done  $@\"",
+  "runs": [
+   [
+    "oxmake -j8",
+    "start app1\ndone  app1\nstart app2\ndone  app2\nstart app3\ndone  app3"
+   ]
+  ]
+ },
+ {
+  "id": "dotenv",
+  "title": ".env files",
+  "group": "Write makefiles",
+  "blurb": "Loads KEY=VALUE lines and exports them to recipes. Variables already in your environment win.",
+  "make": "dotenv .env\n\ndeploy:\n\t@echo \"deploying to $(HOST):$(PORT)\"",
+  "runs": [
+   [
+    "cat .env",
+    "HOST=staging.internal\nPORT=8080"
+   ],
+   [
+    "oxmake",
+    "deploying to staging.internal:8080"
+   ],
+   [
+    "PORT=9000 oxmake",
+    "deploying to staging.internal:9000"
+   ]
+  ]
+ },
+ {
+  "id": "functions",
+  "title": "Functions",
+  "group": "Write makefiles",
+  "blurb": "Arithmetic, text and hashing without starting a shell: math, upper, lower, reverse, uniq, seq, sha256 and hashfile.",
+  "make": "SHARDS := $(seq 1,4)\n\nall:\n\t@echo \"$(math 2**10 + 1)\"\n\t@echo \"$(upper release) $(reverse a b c)\"\n\t@echo \"$(SHARDS:%=shard-%)\"\n\t@echo \"$(sha256 oxmake)\"",
+  "runs": [
+   [
+    "oxmake",
+    "1025\nRELEASE c b a\nshard-1 shard-2 shard-3 shard-4\nd23af219e72da7013ac02985952f30123a3703abc0162638c0b03741b5bbf94e"
+   ]
+  ]
+ },
+ {
+  "id": "explain",
+  "title": "--explain",
+  "group": "Understand a build",
+  "blurb": "Says why each target would be rebuilt, and runs nothing.",
+  "make": "app: main.o util.o\n\tcc -o $@ $^\n%.o: %.c util.h\n\tcc -c -o $@ $<",
+  "runs": [
+   [
+    "touch util.c",
+    ""
+   ],
+   [
+    "oxmake --explain",
+    "util.o: util.c is newer by 37ms\napp: util.o will be rebuilt\n2 targets would be rebuilt."
+   ]
+  ]
+ },
+ {
+  "id": "graph",
+  "title": "--graph",
+  "group": "Understand a build",
+  "blurb": "Prints the dependency graph as text, DOT, Mermaid or JSON. The field at the top of this page is drawn from the JSON.",
+  "make": "app: main.o util.o\n\tcc -o $@ $^\n%.o: %.c util.h\n\tcc -c -o $@ $<",
+  "runs": [
+   [
+    "oxmake --graph",
+    "digraph make {\n  rankdir=LR;\n  node [shape=box, fontname=\"monospace\"];\n  \"app\";\n  \"main.o\";\n  \"main.c\" [style=filled, fillcolor=gray90];\n  \"util.h\" [style=filled, fillcolor=gray90];\n  \"util.o\";\n  \"util.c\" [style=filled, fillcolor=gray90];\n  \"app\" -> \"main.o\";\n  \"app\" -> \"util.o\";\n  \"main.o\" -> \"main.c\";\n  \"main.o\" -> \"util.h\";\n  \"util.o\" -> \"util.c\";\n  \"util.o\" -> \"util.h\";\n}"
+   ],
+   [
+    "oxmake --graph=mermaid",
+    "flowchart LR\n  n0[\"app\"]\n  n1[\"main.o\"]\n  n2[\"main.c\"]\n  n3[\"util.h\"]\n  n4[\"util.o\"]\n  n5[\"util.c\"]\n  n0 --> n1\n  n0 --> n4\n  n1 --> n2\n  n1 --> n3\n  n4 --> n5\n  n4 --> n3"
+   ]
+  ]
+ },
+ {
+  "id": "list",
+  "title": "--list",
+  "group": "Understand a build",
+  "blurb": "Turns comments in your makefile into a help screen.",
+  "make": "##@ Develop\nbuild: ## Compile everything\n\t@true\ntest: build ## Run the tests\n\t@true\n\n##@ Ship\nrelease: test ## Tag and upload\n\t@true",
+  "runs": [
+   [
+    "oxmake --list",
+    "Develop:\n  build    Compile everything\n  test     Run the tests\n\nShip:\n  release  Tag and upload"
+   ]
+  ]
+ },
+ {
+  "id": "profile",
+  "title": "--profile",
+  "group": "Understand a build",
+  "blurb": "Shows the critical path and the slowest targets, and writes a trace you can open in Perfetto.",
+  "make": "app: a.o b.o slow.o\n\t@sleep 0.05; touch $@\na.o b.o:\n\t@sleep 0.08; touch $@\nslow.o: gen.h\n\t@sleep 0.3; touch $@\ngen.h:\n\t@sleep 0.1; touch $@",
+  "runs": [
+   [
+    "oxmake -j4 --profile",
+    "\nProfile: 5 targets in 463ms (work 631ms, average parallelism 1.4)\nCritical path: 462ms\n     54ms  app\n    304ms  slow.o\n    105ms  gen.h\nSlowest:\n    304ms  slow.o\n    105ms  gen.h\n     85ms  b.o\n     84ms  a.o\n     54ms  app\nTrace written to oxmake-profile.json (open in https://ui.perfetto.dev)"
+   ]
+  ]
+ },
+ {
+  "id": "progress",
+  "title": "--progress",
+  "group": "Understand a build",
+  "blurb": "Counts targets as they build.",
+  "make": "app: main.o util.o\n\t@cc -o $@ $^\n%.o: %.c util.h\n\t@cc -c -o $@ $<",
+  "runs": [
+   [
+    "oxmake --progress",
+    "[1/3] main.o\n[2/3] util.o\n[3/3] app"
+   ]
+  ]
+ },
+ {
+  "id": "log-dir",
+  "title": "--log-dir",
+  "group": "Understand a build",
+  "blurb": "Writes one log per target and lists what failed at the end, so the error is not 4,000 lines up.",
+  "make": "all: api web worker\napi web:\n\t@echo \"building $@\"\nworker:\n\t@echo \"building $@\"; echo \"worker.c:12: undefined symbol\"; exit 1",
+  "runs": [
+   [
+    "oxmake -k --log-dir=logs",
+    "building api\nbuilding web\nbuilding worker\nworker.c:12: undefined symbol\noxmake: *** [Makefile:5: worker] Error 1\noxmake: Target 'all' not remade because of errors.\n\n1 failed:\n  worker  Error 1  (Makefile:5)  log: logs/worker.log"
+   ],
+   [
+    "ls logs",
+    "api.log\nweb.log\nworker.log"
+   ]
+  ]
+ },
+ {
+  "id": "compile-commands",
+  "title": "--compile-commands",
+  "group": "Connect your tools",
+  "blurb": "Writes compile_commands.json for clangd and clang-tidy without building.",
+  "make": "app: main.o util.o\n\tcc -o $@ $^\n%.o: %.c util.h\n\tcc -O2 -c -o $@ $<",
+  "runs": [
+   [
+    "oxmake --compile-commands",
+    "oxmake: wrote 2 compile commands to compile_commands.json"
+   ],
+   [
+    "head -c 210 compile_commands.json",
+    "[\n  {\n    \"directory\": \"/src\",\n    \"arguments\": [\"cc\", \"-O2\", \"-c\", \"-o\", \"main.o\", \"main.c\"],\n    \"file\": \"main.c\",\n    \"output\": \"main.o\"\n  },\n  {\n    \"directory\": \"/src\",\n    \"argum"
+   ]
+  ]
+ },
+ {
+  "id": "affected",
+  "title": "--affected",
+  "group": "Connect your tools",
+  "blurb": "Lists the targets that depend on the files you name. Give it a git diff to build only what a pull request touches.",
+  "make": "all: api web\napi: api.c common.h ; @touch $@\nweb: web.c common.h ; @touch $@",
+  "runs": [
+   [
+    "oxmake --affected=web.c",
+    "all\nweb"
+   ],
+   [
+    "echo common.h | oxmake --affected=-",
+    "all\napi\nweb"
+   ]
+  ]
+ },
+ {
+  "id": "lint",
+  "title": "--lint",
+  "group": "Connect your tools",
+  "blurb": "Finds undefined variables, missing .PHONY lines, dependency cycles and a cd that does not carry over to the next line.",
+  "make": "all: clean app\napp: main.o\n\tcc $(LDFLGS) -o $@ $^\nclean:\n\tcd build\n\trm -f *.o",
+  "runs": [
+   [
+    "oxmake --lint",
+    "Makefile:3: 'LDFLGS' is used but never set [undefined-variable]\nMakefile:5: 'clean' never creates a file of that name; declare it .PHONY [missing-phony]\nMakefile:5: each recipe line runs in its own shell, so this cd has no effect on the next one [lost-cd]\n3 issues found."
+   ]
+  ]
+ },
+ {
+  "id": "watch",
+  "title": "--watch",
+  "group": "Connect your tools",
+  "blurb": "Stays running and rebuilds when a source file changes.",
+  "make": "page.html: page.md\n\t(echo \"<main>\"; cat $<) > $@",
+  "runs": [
+   [
+    "oxmake --watch",
+    "(echo \"<main>\"; cat page.md) > page.html\noxmake: watch: build ok; watching 2 files\noxmake: watch: page.md changed\n(echo \"<main>\"; cat page.md) > page.html\noxmake: watch: build ok; watching 2 files"
+   ]
+  ]
+ }
+]

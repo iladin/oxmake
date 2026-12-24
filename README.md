@@ -1,7 +1,11 @@
 # oxmake
 
 GNU make rewritten in Rust, plus 20 features make doesn't have. Drop-in: existing makefiles run
-unchanged, and every extra is opt-in.
+unchanged, and every extra is opt-in. See it plough through git's build: https://iladin.github.io/oxmake/
+
+    cargo install --git https://github.com/iladin/oxmake
+
+or from a clone:
 
     cargo build --release          # Linux; built with Rust 1.97; only dependency is libc
     target/release/oxmake -j8
@@ -114,5 +118,7 @@ build/%.o: src/%.c
 
 `parse` reads makefiles, `expand` and `vars` handle variables and functions, `rules` finds implicit
 rules, `remake` decides what is stale, `job` runs recipes and the jobserver, `ext/` holds the extras.
+
+`site/` is the project page (`npm install && npm run build`, then publish `dist/` to `gh-pages`).
 
 MIT licensed.

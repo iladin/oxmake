@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>oxmake: GNU make in Rust, plus 20 features</title>
+<meta name="description" content="GNU make rewritten in Rust. Runs your existing makefiles and adds content hashing, a build cache, timeouts, linting and 16 more opt-in features.">
+<meta property="og:title" content="oxmake">
+<meta property="og:description" content="GNU make rewritten in Rust, with 20 extra features. Edit a file in git's source and watch what has to be rebuilt.">
+<meta property="og:image" content="https://iladin.github.io/oxmake/card.jpg">
+<meta property="og:url" content="https://iladin.github.io/oxmake/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#bfd6e4">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/hepta-slab.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="main.js"></script>
+</head>
+<body>
+<header class="hero">
+  <div class="stage" id="stage">
+    <h1 id="word">oxmake</h1>
+    <canvas id="field" aria-hidden="true"></canvas>
+    <div class="intro">
+      <p>GNU make, rewritten in Rust. It runs the makefiles you already have and adds 20 features you turn on when you want them.</p>
+      <nav><a href="#install">Install</a><a href="#features">Features</a><a href="https://github.com/iladin/oxmake">GitHub</a></nav>
+    </div>
+    <div class="tag" id="tag" hidden></div>
+    <div class="tag sign" id="sign" hidden></div>
+  </div>
+  <section class="controls" aria-label="Try a rebuild">
+    <div class="read">
+      <p id="read" aria-live="polite">This field is a real build: git, all 448 steps of it.</p>
+      <p class="small" id="note">Each patch is one step, and taller wheat took longer to compile. Each ox is one job.</p>
+    </div>
+    <form id="form">
+      <label class="file"><span>Change a file in git</span>
+        <span class="combo"><input id="file" list="files" value="strbuf.h" autocomplete="off" spellcheck="false"><button>Rebuild</button></span>
+        <datalist id="files"></datalist></label>
+      <fieldset><legend>What you did</legend><div class="seg">
+        <label><input type="radio" name="how" value="edit" checked><span>Edited it</span></label>
+        <label><input type="radio" name="how" value="touch"><span>Only touched it</span></label></div></fieldset>
+      <fieldset><legend>Compare files by</legend><div class="seg">
+        <label><input type="radio" name="by" value="time" checked><span>Time, like make</span></label>
+        <label><input type="radio" name="by" value="hash"><span>Contents</span></label></div></fieldset>
+      <fieldset><legend>Oxen (-j)</legend><div class="seg num">
+        <label><input type="radio" name="jobs" value="1"><span>1</span></label>
+        <label><input type="radio" name="jobs" value="2"><span>2</span></label>
+        <label><input type="radio" name="jobs" value="4" checked><span>4</span></label>
+        <label><input type="radio" name="jobs" value="8"><span>8</span></label>
+        <label><input type="radio" name="jobs" value="16"><span>16</span></label></div></fieldset>
+    </form>
+  </section>
+</header>
+
+<main>
+<section class="features" id="features">
+  <h2>Twenty extras, off by default</h2>
+  <p class="lead">Pick one to see a makefile that uses it and the output of a real run.</p>
+  <div class="explore"><div id="list"></div><article id="pane" aria-live="polite"></article></div>
+</section>
+
+<section class="compat" id="compatibility">
+  <div class="wide">
+    <h2>3,936 of 3,944</h2>
+    <p class="lead">That is how many checks in GNU make’s own test suite pass. GNU make passes 3,943 on the same machine. The eight that fail expect names in GNU make’s internal hash order, and oxmake lists them in the order you wrote them.</p>
+    <canvas id="ears" role="img" aria-label="3,944 ears of wheat, one per check. Eight have fallen over."></canvas>
+    <dl>
+      <div><dt>Linux kernel, tinyconfig</dt><dd>The same vmlinux, byte for byte, from clean and incremental builds.</dd></div>
+      <div><dt>Lua</dt><dd>The same binary, byte for byte.</dd></div>
+      <div><dt>git and zstd</dt><dd>The same build output, line for line.</dd></div>
+      <div><dt>3,000 random makefiles</dt><dd>16 behaved differently: trace wording, or a bare <code>.SECONDARY:</code>, which can change build order and now and then cause an extra rebuild.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="limits">
+  <h2>Before you switch</h2>
+  <dl>
+    <div><dt>It isn’t faster</dt><dd>A kernel build with nothing to do takes 3.4 to 3.6 seconds. GNU make takes 3.1. The time you save comes from rebuilding less.</dd></div>
+    <div><dt>It’s Linux only</dt><dd>There is no macOS or Windows version, and no Guile support.</dd></div>
+    <div><dt>The extras tie you to oxmake</dt><dd>A makefile that uses them may not work under GNU make. Wrap them in <code>ifneq ($(filter oxmake,$(.FEATURES)),)</code> to keep both working.</dd></div>
+    <div><dt>It’s new</dt><dd>Claude wrote it for Daniel Silverman in December 2026, from the manual, the test suite and observed behaviour, not from GNU make’s source.</dd></div>
+  </dl>
+</section>
+
+<section class="install" id="install">
+  <div class="wide">
+    <h2>Put it to work</h2>
+    <div class="cmd"><code id="cmd">cargo install --git https://github.com/iladin/oxmake</code><button id="copy" type="button">Copy</button></div>
+    <p>Then run <code>oxmake -j8</code> wherever you’d run <code>make -j8</code>. You need Linux and a Rust toolchain.</p>
+    <p><a href="https://github.com/iladin/oxmake#readme">Read the manual</a> <a href="https://github.com/iladin/oxmake/issues">Report a difference</a></p>
+  </div>
+</section>
+</main>
+<footer>
+  <p>MIT licensed. The field uses oxmake’s own <code>--graph=json</code> and <code>--profile</code> output from compiling git. Rebuild times are estimates for the number of oxen you choose, based on how long each step took on one core. oxmake isn’t affiliated with the GNU project.</p>
+</footer>
+</body>
+</html>
