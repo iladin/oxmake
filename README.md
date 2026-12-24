@@ -3,7 +3,7 @@
 GNU make rewritten in Rust, plus 20 features make doesn't have. Drop-in: existing makefiles run
 unchanged, and every extra is opt-in.
 
-    cargo build --release          # Rust 1.77+, Linux; only dependency is libc
+    cargo build --release          # Linux; built with Rust 1.97; only dependency is libc
     target/release/oxmake -j8
 
 ## Compatibility
