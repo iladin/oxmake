@@ -25,6 +25,7 @@ pub fn finish(m: &mut Make) {
     if m.o.explain {
         let n = m.feat.explained;
         let t = match n {
+            _ if m.o.val("explain").is_some() => if n == 0 { "[]\n".into() } else { "\n]\n".into() },
             0 => "Everything is up to date.\n".to_string(),
             1 => "1 target would be rebuilt.\n".to_string(),
             n => format!("{n} targets would be rebuilt.\n"),
@@ -45,15 +46,17 @@ pub fn finish(m: &mut Make) {
         }
         m.eout(&o)
     }
+    super::emit::finish(m);
     if let Some(p) = m.o.profile.clone() {
         profile(m, &p)
     }
+    super::diagnose::finish(m);
 }
 
 fn profile(m: &mut Make, out: &str) {
     let t0 = m.feat.t0.unwrap_or_else(Instant::now);
     let wall = t0.elapsed();
-    let ev = std::mem::take(&mut m.feat.events);
+    let ev: Vec<_> = std::mem::take(&mut m.feat.events).into_iter().filter(|e| !e.killed).collect();
     let us = |i: Instant| i.saturating_duration_since(t0).as_micros();
     let mut j = String::from("{\"traceEvents\":[");
     for (i, e) in ev.iter().enumerate() {
@@ -114,7 +117,7 @@ fn profile(m: &mut Make, out: &str) {
     o.push_str(&format!("Trace written to {out} (open in https://ui.perfetto.dev)\n"));
     m.sout(o.as_bytes())
 }
-fn chain(m: &Make, f: FileId, dur: &Map<FileId, Duration>, best: &mut Map<FileId, (Duration, Option<FileId>)>) -> Duration {
+pub fn chain(m: &Make, f: FileId, dur: &Map<FileId, Duration>, best: &mut Map<FileId, (Duration, Option<FileId>)>) -> Duration {
     if let Some(b) = best.get(&f) {
         return b.0;
     }
@@ -134,9 +137,8 @@ fn chain(m: &Make, f: FileId, dur: &Map<FileId, Duration>, best: &mut Map<FileId
 }
 
 impl Make {
-    /// One line of `--explain`: what is stale and which prerequisite is to blame.
-    pub fn explain_rebuild(&mut self, f: FileId, noexist: bool, why: &str, this: i64) {
-        self.feat.explained += 1;
+    /// Why a target is stale, most telling first.
+    pub fn reasons(&mut self, f: FileId, noexist: bool, why: &str, this: i64) -> Vec<String> {
         let mut r: Vec<String> = Vec::new();
         if self.files[f].phony {
             r.push("phony, always runs".into())
@@ -145,28 +147,43 @@ impl Make {
         } else if !why.is_empty() {
             r.push(why.into())
         }
-        if r.is_empty() {
-            for i in 0..self.files[f].deps.len() {
-                if self.files[f].deps[i].order_only {
-                    continue;
-                }
-                let d = self.dep_file(f, i);
-                let m = self.mtime(d, true);
-                let n = lossy(&self.files[d].name).into_owned();
-                if self.files[d].phony {
-                    r.push(format!("{n} is phony"))
-                } else if m == mt::NEW {
-                    r.push(format!("{n} will be rebuilt"))
-                } else if m == mt::NONE {
-                    r.push(format!("{n} does not exist"))
-                } else if m > this {
-                    r.push(format!("{n} is newer by {}", fmt_dur(Duration::from_nanos((m - this) as u64))))
-                }
+        if !r.is_empty() {
+            return r;
+        }
+        let mut seen: Set<FileId> = Default::default();
+        for i in 0..self.files[f].deps.len() {
+            let d = self.dep_file(f, i);
+            if self.files[f].deps[i].order_only || !seen.insert(d) {
+                continue;
+            }
+            let m = self.mtime(d, true);
+            let n = lossy(&self.files[d].name).into_owned();
+            if self.files[d].phony {
+                r.push(format!("{n} is phony"))
+            } else if m == mt::NEW {
+                r.push(format!("{n} will be rebuilt"))
+            } else if m == mt::NONE {
+                r.push(format!("{n} does not exist"))
+            } else if m > this {
+                r.push(format!("{n} is newer by {}", fmt_dur(Duration::from_nanos((m - this) as u64))))
             }
         }
         if r.is_empty() {
             r.push("another file made by the same recipe is out of date".into())
         }
+        r
+    }
+    /// One line of `--explain`: what is stale and which prerequisite is to blame.
+    pub fn explain_rebuild(&mut self, f: FileId, noexist: bool, why: &str, this: i64) {
+        let mut r = self.reasons(f, noexist, why, this);
+        if self.o.val("explain") == Some("json") {
+            let l: Vec<String> = r.iter().map(|x| json_str(x.as_bytes())).collect();
+            let sep = if self.feat.explained == 0 { "[\n" } else { ",\n" };
+            let t = format!("{sep}{{\"target\":{},\"reasons\":[{}]}}", json_str(&self.files[f].name), l.join(","));
+            self.feat.explained += 1;
+            return self.sout(t.as_bytes());
+        }
+        self.feat.explained += 1;
         let extra = if r.len() > 3 { format!(" (and {} more)", r.len() - 3) } else { String::new() };
         r.truncate(3);
         let t = [&self.files[f].name[..], b": ", r.join(", ").as_bytes(), extra.as_bytes(), b"\n"].concat();

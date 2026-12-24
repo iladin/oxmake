@@ -314,6 +314,9 @@ pub struct Make {
 }
 
 impl Make {
+    pub fn relevant(&self) -> bool {
+        self.feat.main_phase && !self.o.just_print && !self.o.question && !self.o.touch
+    }
     pub fn prefix(&self, f: Option<&Floc>) -> Bytes {
         match f {
             Some(f) => [&f.file[..], format!(":{}: ", f.line).as_bytes()].concat(),

@@ -10,7 +10,7 @@ use crate::util::*;
 use std::path::PathBuf;
 
 impl Make {
-    fn cache_dir(&self) -> PathBuf {
+    pub fn cache_dir(&self) -> PathBuf {
         if let Some(d) = self.o.cache.as_ref().filter(|d| !d.is_empty()) {
             return d.into();
         }
@@ -37,6 +37,10 @@ impl Make {
             t.push(0)
         }
         t.extend(self.hash_recipe(f).into_bytes());
+        if let Some(k) = self.ext_var(f, b".CACHE_KEY") {
+            t.extend_from_slice(b"\nkey ");
+            t.extend_from_slice(&k)
+        }
         for i in 0..self.files[f].deps.len() {
             let d = &self.files[f].deps[i];
             if d.order_only || d.soft {
@@ -92,6 +96,11 @@ impl Make {
                     return false;
                 }
             }
+            // pruning goes by last use
+            if let Ok(h) = std::fs::File::options().append(true).open(v.join("inputs")) {
+                let _ = h.set_modified(std::time::SystemTime::now());
+            }
+            self.rec_cached(f);
             if !self.o.is_silent() {
                 let m = [b"cached ", &outs[0][..], b"\n"].concat();
                 self.sout(&m)

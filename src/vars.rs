@@ -75,6 +75,9 @@ impl Make {
         if crate::ext::is_ext_var(name) {
             self.feat.vars_used = true
         }
+        if self.feat.spy {
+            self.saw_assignment(set, name, value, origin, recursive, floc.as_ref())
+        }
         let mut m = set.borrow_mut();
         if let Some(v) = m.get(name) {
             let mut b = v.borrow_mut();

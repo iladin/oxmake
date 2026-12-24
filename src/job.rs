@@ -44,6 +44,12 @@ pub struct Job {
     pub attempt: u32,
     dontcare: bool,
     logged: bool,
+    /// keep the output in `ctx` until the end, whatever -O says
+    pub capture: bool,
+    pub text: Bytes,
+    /// words put in front of each command: the helper that applies .WORKDIR and friends
+    wrap: Vec<Bytes>,
+    pass_env: Option<Vec<Bytes>>,
 }
 
 pub struct JobServer {
@@ -370,6 +376,16 @@ fn sig_name(s: i32) -> String {
     unsafe { std::ffi::CStr::from_ptr(libc::strsignal(s)).to_string_lossy().into_owned() }
 }
 
+impl Job {
+    pub fn ctx_pipe(&self) -> Option<Pipe> {
+        self.ctx
+    }
+    pub fn location(&self) -> Bytes {
+        let off = self.lines.get(self.idx).map_or(0, |l| l.2);
+        self.cmds.floc.as_ref().map(|f| [&f.file[..], format!(":{}", f.line + off).as_bytes()].concat()).unwrap_or(b"built-in rule".to_vec())
+    }
+}
+
 impl Make {
     // ---- signals ------------------------------------------------------------------------
 
@@ -642,10 +658,13 @@ impl Make {
     }
 
     fn load_too_high(&self) -> bool {
-        let Some(max) = self.o.load.v.filter(|m| *m > 0.0) else { return false };
         if self.jobs.running.is_empty() {
             return false;
         }
+        if self.memory_low() {
+            return true;
+        }
+        let Some(max) = self.o.load.v.filter(|m| *m > 0.0) else { return false };
         let Ok(t) = std::fs::read_to_string("/proc/loadavg") else { return false };
         let mut w = t.split_whitespace();
         let avg: f64 = w.next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
@@ -658,6 +677,10 @@ impl Make {
         loop {
             self.check_signal();
             self.reap();
+            if self.feat.deadline.is_some_and(|d| Instant::now() >= d.0) {
+                let t = crate::ext::fmt_dur(self.feat.deadline.unwrap().1);
+                self.fatal(None, format!("deadline of {t} passed"))
+            }
             if let Some(p) = pool {
                 let lim = self.feat.pools.get(p).copied().unwrap_or(usize::MAX);
                 if self.jobs.running.iter().filter(|j| j.pool.as_ref() == Some(p)).count() >= lim {
@@ -699,6 +722,17 @@ impl Make {
     fn wait_event(&mut self, token: bool, max: Option<Duration>) {
         let now = Instant::now();
         let mut left = max;
+        if let Some((d, t)) = self.feat.deadline {
+            if d <= now {
+                for j in self.jobs.running.iter_mut().filter(|j| j.deadline.map_or(true, |x| x > now) && j.timed_out == 0) {
+                    j.deadline = Some(now);
+                    j.timeout = Some(t);
+                    j.retries = 0
+                }
+            } else {
+                left = Some(left.map_or(d - now, |l| l.min(d - now)))
+            }
+        }
         for j in &mut self.jobs.running {
             if let Some(d) = j.deadline {
                 if d <= now {
@@ -861,7 +895,8 @@ impl Make {
             self.files[p].mtime_before = self.files[p].mtime;
         }
         self.files[f].ran = true;
-        let ctx = if self.o.log_dir.is_some() && !self.o.just_print {
+        let capture = self.captures(f);
+        let ctx = if capture {
             // one file for both streams keeps the log in order
             let same = std::mem::replace(&mut self.out.same_file, true);
             let c = self.force_ctx();
@@ -887,7 +922,11 @@ impl Make {
         self.out.cur = saved;
         let runs = !(self.o.just_print || self.o.question || self.o.touch) || lines.iter().any(|l| l.1 & F_RECURSE != 0);
         if runs && !lines.is_empty() {
+            self.confirm(f);
             self.acquire_slot(lim.pool.as_ref());
+        }
+        if runs {
+            self.rec_start(f, &lines)
         }
         let lane = (0..).find(|n| !self.jobs.running.iter().any(|j| j.lane == *n)).unwrap();
         let j = Job {
@@ -910,10 +949,14 @@ impl Make {
             timeout: lim.timeout,
             timed_out: 0,
             retries: lim.retries,
-            pgroup: lim.timeout.is_some(),
+            pgroup: lim.timeout.is_some() || self.o.on("fail-fast") || self.o.on("deadline"),
             attempt: 0,
             dontcare: self.files[f].dontcare,
             logged: false,
+            capture: capture && ctx.is_some(),
+            text: Vec::new(),
+            wrap: self.wrapper(f),
+            pass_env: self.pass_env(f),
         };
         self.progress(f);
         self.run_lines(j);
@@ -967,7 +1010,7 @@ impl Make {
             let silent = self.o.is_silent() || self.silent_all || flags & F_SILENT != 0 || self.feat.silent.contains(&j.file);
             // recursive makes keep their own output in order, so don't buffer around them
             let mode = self.sync_mode();
-            let sync = j.ctx.is_some() && (mode == Sync::Recurse || !rec || self.o.log_dir.is_some());
+            let sync = j.ctx.is_some() && (mode == Sync::Recurse || !rec || j.capture);
             if let (false, Some(c)) = (sync, j.ctx) {
                 self.dump_ctx(c)
             }
@@ -988,7 +1031,7 @@ impl Make {
             let trivial = argv.len() >= 3 && argv[0] == b"/bin/sh" && trim(&argv[argv.len() - 1]) == b":";
             if (self.o.just_print && !rec) || trivial {
                 j.idx += 1;
-                if mode == Sync::Line {
+                if mode == Sync::Line && !j.capture {
                     if let Some(c) = j.ctx {
                         self.dump_ctx(c)
                     }
@@ -997,10 +1040,14 @@ impl Make {
             }
             let ei = rec as usize;
             if j.env[ei].is_none() {
-                let e = self.environment(Some(j.file), rec);
+                let mut e = self.environment(Some(j.file), rec);
+                if let Some(keep) = &j.pass_env {
+                    self.strip_env(&mut e, keep)
+                }
                 j.env[ei] = Some(Rc::new(c_env(e)))
             }
             let env = j.env[ei].clone().unwrap();
+            let argv = if j.wrap.is_empty() { argv } else { j.wrap.iter().cloned().chain(argv).collect() };
             let busy = self.jobs.running.iter().any(|x| x.good_stdin);
             j.good_stdin = !busy;
             if rec {
@@ -1051,7 +1098,7 @@ impl Make {
     /// Handle a line's exit status; returns the job when it should continue.
     fn judge(&mut self, mut j: Job, code: i32, sig: i32, core: bool) -> Option<Job> {
         self.cmd_generation += 1;
-        if self.sync_mode() == Sync::Line {
+        if self.sync_mode() == Sync::Line && !j.capture {
             if let Some(c) = j.ctx {
                 self.log_output(j.file, c.out, !std::mem::replace(&mut j.logged, true));
                 self.dump_ctx(c)
@@ -1162,11 +1209,19 @@ impl Make {
         }
     }
 
-    fn finalize(&mut self, j: Job, st: Status) {
+    fn finalize(&mut self, mut j: Job, mut st: Status) {
         let (f, dontcare) = (j.file, j.dontcare);
-        self.note_done(&j, st);
+        self.check_outputs(&j, &mut st);
+        self.on_fail(&j, st);
         if let Some(c) = j.ctx {
             self.log_output(f, c.out, !j.logged);
+            if j.capture {
+                j.text = crate::ext::recipe::read_fd(c.out)
+            }
+        }
+        self.note_done(&j, st);
+        if let Some(c) = j.ctx {
+            self.reshape(&j, c.out, st);
             self.close_ctx(c)
         }
         self.files[f].status = st;
@@ -1176,7 +1231,17 @@ impl Make {
         self.release_tokens(self.jobs.running.len());
         self.finished(f);
         if st == Status::Failed && !self.o.keep_going() && !dontcare && !self.jobs.dying {
+            if self.o.on("fail-fast") {
+                self.kill_running()
+            }
             self.die(2)
+        }
+    }
+
+    fn kill_running(&mut self) {
+        for j in self.jobs.running.iter_mut() {
+            unsafe { libc::kill(-j.pid, libc::SIGTERM) };
+            j.retries = 0
         }
     }
 

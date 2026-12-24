@@ -21,7 +21,7 @@ impl Make {
         }
         f
     }
-    fn edges(&self, f: FileId) -> Vec<(FileId, bool)> {
+    pub fn edges(&self, f: FileId) -> Vec<(FileId, bool)> {
         let mut v: Vec<(FileId, bool)> = Vec::new();
         for e in if self.files[f].dc.is_empty() { vec![f] } else { self.files[f].dc.clone() } {
             for i in 0..self.files[e].deps.len() {
@@ -149,21 +149,9 @@ fn one_spelling(n: &[u8], cwd: &[u8]) -> Bytes {
     }
 }
 
-pub fn affected(m: &mut Make, goals: &[FileId]) {
-    let mut names: Vec<Bytes> = Vec::new();
-    for a in m.o.affected.clone() {
-        if a == "-" {
-            // for `git diff --name-only | oxmake --affected=-`
-            let mut t = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut t);
-            names.extend(t.split(|c| *c == b'\n').map(trim).filter(|l| !l.is_empty()).map(|l| l.to_vec()))
-        } else {
-            names.push(a.into_bytes())
-        }
-    }
-    let mut roots = super::list::plain_targets(m);
-    roots.extend_from_slice(goals);
-    let all = m.reachable(&roots);
+/// Everything reachable from `roots` that depends on one of the files `names`, including the files themselves.
+fn dependents(m: &mut Make, roots: &[FileId], names: Vec<Bytes>, note: bool) -> Vec<FileId> {
+    let all = m.reachable(roots);
     let mut back: Map<FileId, Vec<FileId>> = Default::default();
     for f in &all {
         for (d, oo) in m.edges(*f) {
@@ -187,6 +175,7 @@ pub fn affected(m: &mut Make, goals: &[FileId]) {
                 // a makefile change can affect anything
                 stack.extend(all.iter().filter(|f| m.files[**f].cmds.is_some()))
             }
+            None if !note => {}
             None => m.err(None, [b"note: nothing depends on '", &n[..], b"'"].concat()),
         }
     }
@@ -196,8 +185,57 @@ pub fn affected(m: &mut Make, goals: &[FileId]) {
             stack.extend(same.get(&one_spelling(&m.files[f].name, &cwd)).into_iter().flatten().copied())
         }
     }
+    all.into_iter().filter(|f| hit.contains(f)).collect()
+}
+
+/// `--changed[=REF]`: narrow the goals to what git says was touched. False when nothing was.
+pub fn only_changed(m: &mut Make, goals: &mut Vec<Goal>) -> bool {
+    let r = m.o.val("changed").unwrap_or("").to_string();
+    if r.starts_with('-') {
+        m.fatal(None, format!("--changed: invalid revision '{r}'"))
+    }
+    let git = |a: &[&str]| -> Result<Vec<u8>, String> {
+        let o = std::process::Command::new("git").args(a).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
+        if o.status.success() { Ok(o.stdout) } else { Err(lossy(trim(&o.stderr)).lines().next().unwrap_or("git failed").to_string()) }
+    };
+    // compare with where this branch left REF, not with REF's newer commits
+    let base = if r.is_empty() { Ok("HEAD".to_string()) } else { git(&["merge-base", &r, "HEAD"]).map(|b| lossy(trim(&b)).into_owned()) };
+    let list = base.and_then(|b| {
+        let mut v = git(&["diff", "--name-only", "--relative", "-z", &b, "--"])?;
+        v.extend(git(&["ls-files", "--others", "--exclude-standard", "-z"])?);
+        Ok(v)
+    });
+    let names: Vec<Bytes> = match list {
+        Ok(l) => l.split(|c| *c == 0).filter(|n| !n.is_empty()).map(|n| n.to_vec()).collect(),
+        Err(e) => m.fatal(None, format!("--changed: {e}")),
+    };
+    let g: Vec<FileId> = goals.iter().map(|g| m.resolve(g.file)).collect();
+    let v: Vec<FileId> = dependents(m, &g, names, false).into_iter().filter(|f| m.files[*f].cmds.is_some()).collect();
+    if v.is_empty() {
+        m.say("nothing affected by the changes");
+        return false;
+    }
+    *goals = v.into_iter().map(|f| Goal { file: f, changed: false, done: false, wait: false, makefile: None }).collect();
+    true
+}
+
+pub fn affected(m: &mut Make, goals: &[FileId]) {
+    let mut names: Vec<Bytes> = Vec::new();
+    for a in m.o.affected.clone() {
+        if a == "-" {
+            // for `git diff --name-only | oxmake --affected=-`
+            let mut t = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut t);
+            names.extend(t.split(|c| *c == b'\n').map(trim).filter(|l| !l.is_empty()).map(|l| l.to_vec()))
+        } else {
+            names.push(a.into_bytes())
+        }
+    }
+    let mut roots = super::list::plain_targets(m);
+    roots.extend_from_slice(goals);
+    let v = dependents(m, &roots, names, true);
     let mut o = Vec::new();
-    for f in all.iter().filter(|f| hit.contains(f)) {
+    for f in &v {
         if m.files[*f].cmds.is_some() || m.files[*f].is_target {
             o.extend_from_slice(&m.files[*f].name);
             o.push(b'\n')

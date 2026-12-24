@@ -1,8 +1,8 @@
 [package]
 name = "oxmake"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "GNU make rewritten in Rust, with 20 extra features"
+description = "GNU make rewritten in Rust, with time-travel debugging, an MCP server and 70 more extras"
 license = "MIT"
 repository = "https://github.com/iladin/oxmake"
 homepage = "https://iladin.github.io/oxmake/"

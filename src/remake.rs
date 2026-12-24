@@ -237,6 +237,13 @@ impl Make {
     fn dep_order(&mut self, f: FileId) -> Vec<usize> {
         let n = self.files[f].deps.len();
         let mut v: Vec<usize> = (0..n).collect();
+        if self.o.shuffle.v.is_none() && self.o.on("slow-first") && !self.not_parallel && !self.files[f].wait_here
+            && !self.files[f].deps.iter().any(|d| d.wait)
+        {
+            let t: Vec<u64> = (0..n).map(|i| self.feat.db.chain_time(&self.files[f].deps[i].name)).collect();
+            v.sort_by_key(|i| Reverse(t[*i]));
+            return v;
+        }
         if self.o.shuffle.v.is_none() || self.not_parallel || self.files[f].wait_here || self.files[f].deps.iter().any(|d| d.wait) {
             return v;
         }
@@ -414,6 +421,7 @@ impl Make {
         // all prerequisites are settled: compare timestamps
         let mut deps_changed = false;
         let mut newer: Vec<Str> = Vec::new();
+        let mut newer_seen: Set<Str> = Default::default();
         for i in 0..self.files[f].deps.len() {
             let d = self.dep_file(f, i);
             let m = self.mtime(d, true);
@@ -425,7 +433,7 @@ impl Make {
                     must = true
                 }
                 deps_changed |= x.ran || m == mt::NONE;
-                if (noexist || m > this || m == mt::NONE && !x.intermediate) && !newer.contains(&x.name) {
+                if (noexist || m > this || m == mt::NONE && !x.intermediate) && newer_seen.insert(x.name.clone()) {
                     newer.push(x.name.clone())
                 }
             }
@@ -449,6 +457,9 @@ impl Make {
         }
         if !must {
             self.dbg('v', &[b"No need to remake target '", &name, b"'."]);
+            if self.feat.rec.is_some() {
+                self.rec_fresh(f)
+            }
             // unmoved targets keep the path vpath found for them
             let h = self.files[f].hname.clone();
             for e in self.files[f].dc_head.map(|h| self.files[h].dc.clone()).unwrap_or(vec![f]) {
@@ -460,6 +471,10 @@ impl Make {
             return Done(Status::None);
         }
         self.dbg('b', &[b"Must remake target '", &name, b"'."]);
+        if self.feat.rec.is_some() && self.files[f].cmds.is_some() {
+            let r = self.reasons(f, noexist, why, this).join(", ");
+            self.rec_stale(f, &r)
+        }
         if self.files[f].hname != self.files[f].name {
             // rebuilt files go to the local directory, not where vpath found the old copy
             for e in self.files[f].dc_head.map(|h| self.files[h].dc.clone()).unwrap_or(vec![f]) {
@@ -672,6 +687,7 @@ impl Make {
         if let Some(s) = self.o.shuffle.v.clone().filter(|s| s != "none") {
             m.extend_from_slice(format!(" shuffle={s}").as_bytes())
         }
+        self.suggest(&n);
         if !self.o.keep_going() {
             self.fatal(None, m)
         }

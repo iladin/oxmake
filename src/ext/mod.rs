@@ -7,10 +7,19 @@ use std::time::{Duration, Instant};
 pub mod analyze;
 pub mod cache;
 pub mod db;
+pub mod diagnose;
+pub mod drive;
+pub mod emit;
 pub mod funcs;
 pub mod hash;
+pub mod json;
 pub mod list;
+pub mod mcp;
+pub mod modes;
+pub mod recipe;
+pub mod record;
 pub mod report;
+pub mod rewind;
 pub mod watch;
 
 /// Which targets a special target such as `.CACHE` covers.
@@ -22,7 +31,7 @@ pub enum Cover {
     Some(Vec<Pat>),
 }
 impl Cover {
-    fn has(&self, name: &[u8]) -> bool {
+    pub fn has(&self, name: &[u8]) -> bool {
         match self {
             Cover::Off => false,
             Cover::All => true,
@@ -38,6 +47,10 @@ pub struct Event {
     pub end: Instant,
     pub lane: usize,
     pub ok: bool,
+    /// stopped because something else failed
+    pub killed: bool,
+    pub at: Bytes,
+    pub output: Bytes,
 }
 
 #[derive(Default)]
@@ -76,6 +89,16 @@ pub struct Feat {
     pub begun: usize,
     pub explained: usize,
     pub cache_hits: usize,
+    pub quiet: Cover,
+    pub check: Cover,
+    pub deadline: Option<(Instant, Duration)>,
+    pub exit: Option<i32>,
+    /// --record or --trace-var wants to hear about assignments
+    pub spy: bool,
+    pub rec: Option<record::Recorder>,
+    pub confirmed: Set<Bytes>,
+    pub git: Map<Bytes, Bytes>,
+    pub suggested: bool,
 }
 
 #[derive(Default)]
@@ -112,11 +135,15 @@ pub fn parse_dur(t: &str) -> Option<Duration> {
 
 /// Variables that configure extensions per target.
 pub fn is_ext_var(n: &[u8]) -> bool {
-    n.first() == Some(&b'.') && (matches!(n, b".DEPFILE" | b".TIMEOUT" | b".RETRIES" | b".POOL") || n.starts_with(b".POOL."))
+    n.first() == Some(&b'.') && (matches!(
+            n,
+            b".DEPFILE" | b".TIMEOUT" | b".RETRIES" | b".POOL" | b".CONFIRM" | b".WORKDIR" | b".MEMORY" | b".NICE" | b".LOCK"
+                | b".PASS_ENV" | b".ON_FAIL" | b".CACHE_KEY"
+        ) || n.starts_with(b".POOL."))
 }
 
 impl Make {
-    fn ext_var(&mut self, f: FileId, name: &[u8]) -> Option<Bytes> {
+    pub fn ext_var(&mut self, f: FileId, name: &[u8]) -> Option<Bytes> {
         if !self.feat.vars_used {
             return None;
         }
@@ -156,6 +183,7 @@ impl Make {
     // ---- special targets ----------------------------------------------------------------
 
     pub fn snap_ext(&mut self) {
+        let q = self.o.on("quiet-ok");
         let on = (self.o.content_hash, self.o.track, self.o.cache.is_some());
         let mut get = |n: &[u8], flag: bool| -> Cover {
             match self.lookup_file(n).filter(|f| self.files[*f].is_target) {
@@ -176,10 +204,14 @@ impl Make {
         let track = get(b".TRACK_RECIPES", on.1);
         let cache = get(b".CACHE", on.2);
         let mkdirs = get(b".MKDIRS", false);
+        let quiet = get(b".QUIET_OK", q);
+        let check = get(b".CHECK_OUTPUTS", false);
         self.feat.content = content;
         self.feat.track = track;
         self.feat.cache = cache;
         self.feat.mkdirs = mkdirs;
+        self.feat.quiet = quiet;
+        self.feat.check = check;
         if self.feat.vars_used {
             let pools: Vec<VarRef> =
                 self.global.borrow().iter().filter(|(k, _)| k.starts_with(b".POOL.")).map(|(_, v)| v.clone()).collect();
@@ -408,16 +440,25 @@ impl Make {
         self.sout(&m)
     }
     pub fn note_done(&mut self, j: &Job, st: Status) {
-        if self.o.profile.is_some() && self.feat.main_phase {
-            let name = self.files[j.file].name.clone();
-            self.feat.events.push(Event {
+        if !self.relevant() {
+            return;
+        }
+        self.rec_end(j, st);
+        let x = ["summary", "junit", "events", "html", "notify", "slow-first"];
+        if self.o.profile.is_some() || x.iter().any(|n| self.o.on(n)) {
+            let e = Event {
                 file: j.file,
-                name,
+                name: self.files[j.file].name.clone(),
                 start: j.started,
                 end: Instant::now(),
                 lane: j.lane,
                 ok: st != Status::Failed,
-            })
+                killed: self.jobs.dying && st == Status::Failed && self.o.on("fail-fast"),
+                at: j.location(),
+                output: j.text.clone(),
+            };
+            self.emit_event(&e);
+            self.feat.events.push(e)
         }
     }
     /// Append a job's captured output to its log under --log-dir.
@@ -596,8 +637,51 @@ pub fn parse_depfile(t: &[u8]) -> Vec<Bytes> {
     out
 }
 
+/// Modes that need no makefile, or that run this program again as a child.
+pub fn early_mode(m: &mut Make, args: &[Bytes]) {
+    if let Some(v) = m.o.val("mcp").map(String::from) {
+        mcp::serve(m, &v)
+    }
+    if let Some(v) = m.o.val("rewind").map(String::from) {
+        rewind::main(m, &v)
+    }
+    if m.o.on("repro-check") {
+        drive::repro(m, args)
+    }
+    if let Some(v) = m.o.val("bench").map(String::from) {
+        drive::bench(m, args, &v)
+    }
+    if let Some(v) = m.o.val("completions").map(String::from) {
+        modes::completions(m, &v)
+    }
+    if m.o.on("init") {
+        modes::init(m)
+    }
+    if m.o.on("cache-stats") {
+        modes::cache_stats(m)
+    }
+    if let Some(v) = m.o.val("cache-prune").map(String::from) {
+        modes::cache_prune(m, &v)
+    }
+    if let Some(v) = m.o.val("deadline").map(String::from) {
+        match parse_dur(&v) {
+            Some(d) => m.feat.deadline = Some((Instant::now() + d, d)),
+            None => m.fatal(None, format!("invalid deadline '{v}' (use forms like 30s, 5m, 1h)")),
+        }
+    }
+    if let Some(v) = m.o.val("max-mem").map(String::from) {
+        if !v.trim_end_matches('%').parse::<f64>().is_ok_and(|p| p > 0.0 && p <= 100.0) {
+            m.fatal(None, format!("invalid memory limit '{v}' (use a percentage, like 85)"))
+        }
+    }
+    if (m.o.on("record") || m.o.on("diagnose")) && !(m.o.just_print || m.o.question || m.o.touch) {
+        m.rec_open(args)
+    }
+    m.feat.spy = m.feat.rec.is_some() || m.o.on("trace-var")
+}
+
 /// Modes that inspect the makefile instead of building. True when one ran.
-pub fn run_mode(m: &mut Make, goals: &[Goal]) -> bool {
+pub fn run_mode(m: &mut Make, goals: &mut Vec<Goal>) -> bool {
     let g: Vec<FileId> = goals.iter().map(|g| m.resolve(g.file)).collect();
     if m.o.list {
         list::list(m)
@@ -612,10 +696,18 @@ pub fn run_mode(m: &mut Make, goals: &[Goal]) -> bool {
         analyze::graph(m, &g)
     } else if m.o.compdb.is_some() {
         analyze::compdb(m, &g)
+    } else if modes::run(m, &g) {
     } else {
         if m.o.explain {
             m.o.just_print = true;
             m.o.sync.v = None
+        }
+        m.check_needs();
+        if m.o.on("changed") && !analyze::only_changed(m, goals) {
+            return true;
+        }
+        if m.o.on("only") {
+            modes::only(m, goals)
         }
         m.feat.t0 = Some(Instant::now());
         return false;
@@ -625,11 +717,17 @@ pub fn run_mode(m: &mut Make, goals: &[Goal]) -> bool {
 
 /// End-of-run reports and state files.
 pub fn finish(m: &mut Make) {
-    m.feat.db.save();
     if m.feat.main_phase {
         report::finish(m)
     }
+    m.rec_close();
+    // hashing files for a recording is no reason to leave a state file behind
+    let used = [&m.feat.content, &m.feat.track, &m.feat.cache].iter().any(|c| !matches!(c, Cover::Off));
+    if used || m.o.on("slow-first") {
+        m.feat.db.save()
+    }
     watch::write_list(m);
+    drive::write_outputs(m);
 }
 
 #[cfg(test)]

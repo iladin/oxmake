@@ -21,11 +21,12 @@ use std::rc::Rc;
 use util::*;
 
 pub const VERSION: &str = "4.4.90";
-const FEATURES: &str = "target-specific order-only second-expansion else-if shortest-stem undefine oneshell nocomment grouped-target extra-prereqs notintermediate shell-export archives jobserver jobserver-fifo output-sync check-symlink load oxmake content-hash track-recipes build-cache dotenv math depfile mkdirs pools timeout retries";
+const FEATURES: &str = "target-specific order-only second-expansion else-if shortest-stem undefine oneshell nocomment grouped-target extra-prereqs notintermediate shell-export archives jobserver jobserver-fifo output-sync check-symlink load oxmake content-hash track-recipes build-cache dotenv math depfile mkdirs pools timeout retries per-target-env workdir lock time-travel mcp";
 
 static mut ORIG_MASK: Option<libc::sigset_t> = None;
 
 fn main() {
+    ext::recipe::exec_helper();
     // deep dependency chains recurse, so give the interpreter a roomy stack (only touched pages count)
     // signals belong to that thread, so this one blocks them all first and passes its mask on
     unsafe {
@@ -110,29 +111,9 @@ fn new_make(prog: String) -> Make {
     }
 }
 
-fn run() {
-    unsafe {
-        if let Some(m) = &*std::ptr::addr_of!(ORIG_MASK) {
-            libc::pthread_sigmask(libc::SIG_SETMASK, m, std::ptr::null_mut());
-        }
-    }
-    let args: Vec<Bytes> = std::env::args_os().map(|a| os_bytes(&a)).collect();
-    let argv0 = args.first().cloned().unwrap_or_else(|| b"oxmake".to_vec());
-    let mut boxed = Box::new(new_make(lossy(basename(&argv0)).into_owned()));
-    let m = &mut *boxed;
-    load::register(m);
-    m.init_signals();
-    m.orig_env = std::env::vars_os().map(|(k, v)| (os_bytes(&k), os_bytes(&v))).collect();
+/// Decode the environment's options, then the command line's, on top of whatever is set already.
+fn decode_options(m: &mut Make, args: &[Bytes]) {
     let env = |m: &Make, n: &[u8]| m.orig_env.iter().find(|e| e.0 == n).map(|e| e.1.clone());
-    m.level = env(m, b"MAKELEVEL").and_then(|v| lossy(&v).trim().parse().ok()).unwrap_or(0);
-    if let Some(r) = env(m, b"MAKE_RESTARTS") {
-        let r = lossy(&r).into_owned();
-        // a leading `-` says the directory banner was already printed
-        m.out.entered = r.starts_with('-');
-        m.restarts = r.trim_start_matches('-').parse().unwrap_or(0)
-    }
-
-    // ---- options: environment first, then the command line ----
     for n in [&b"GNUMAKEFLAGS"[..], b"MAKEFLAGS"] {
         if n == b"MAKEFLAGS" && args[1..].iter().take_while(|a| *a != b"--").any(|a| a.starts_with(b"MAKEFLAGS=")) {
             // an explicit MAKEFLAGS=... argument replaces the inherited value,
@@ -161,6 +142,32 @@ fn run() {
         evals.push(e)
     }
     m.o.evals = evals;
+}
+
+fn run() {
+    unsafe {
+        if let Some(m) = &*std::ptr::addr_of!(ORIG_MASK) {
+            libc::pthread_sigmask(libc::SIG_SETMASK, m, std::ptr::null_mut());
+        }
+    }
+    let args: Vec<Bytes> = std::env::args_os().map(|a| os_bytes(&a)).collect();
+    let argv0 = args.first().cloned().unwrap_or_else(|| b"oxmake".to_vec());
+    let mut boxed = Box::new(new_make(lossy(basename(&argv0)).into_owned()));
+    let m = &mut *boxed;
+    load::register(m);
+    m.init_signals();
+    m.orig_env = std::env::vars_os().map(|(k, v)| (os_bytes(&k), os_bytes(&v))).collect();
+    let env = |m: &Make, n: &[u8]| m.orig_env.iter().find(|e| e.0 == n).map(|e| e.1.clone());
+    m.level = env(m, b"MAKELEVEL").and_then(|v| lossy(&v).trim().parse().ok()).unwrap_or(0);
+    if let Some(r) = env(m, b"MAKE_RESTARTS") {
+        let r = lossy(&r).into_owned();
+        // a leading `-` says the directory banner was already printed
+        m.out.entered = r.starts_with('-');
+        m.restarts = r.trim_start_matches('-').parse().unwrap_or(0)
+    }
+
+    // ---- options: environment first, then the command line ----
+    decode_options(m, &args);
     let errs = std::mem::take(&mut m.o.errors);
     let (fatal, plain): (Vec<_>, Vec<_>) = errs.into_iter().partition(|e| e.starts_with('!'));
     if let Some(e) = fatal.first() {
@@ -202,6 +209,20 @@ fn run() {
             m.fatal(None, [&d[..], b": ", t.as_bytes()].concat())
         }
     }
+    if m.level == 0 && std::env::var_os("OXMAKE_NO_RC").is_none() {
+        if let Ok(t) = std::fs::read(".oxmakerc") {
+            m.o = Opts::from_rc(&t);
+            let bad = std::mem::take(&mut m.o.errors);
+            if let Some(e) = bad.first() {
+                let e = e.trim_start_matches('!');
+                m.fatal(None, if e.starts_with(".oxmakerc") { e.to_string() } else { format!(".oxmakerc: {e}") })
+            }
+            decode_options(m, &args);
+            m.o.errors.clear();
+            m.o.usage = false
+        }
+    }
+    ext::early_mode(m, &args);
     if m.o.shuffle.v.is_some() {
         let v = m.o.shuffle.v.clone().unwrap();
         let v = match v.as_str() {
@@ -322,11 +343,11 @@ fn run() {
         let _ = std::fs::remove_file(path(&f));
     }
 
-    let goals = match goals {
+    let mut goals = match goals {
         Some(g) => g,
         None => default_goals(m),
     };
-    if ext::run_mode(m, &goals) {
+    if ext::run_mode(m, &mut goals) {
         m.die(0)
     }
     if goals.is_empty() {
@@ -548,6 +569,7 @@ impl Make {
     }
 
     pub fn die(&mut self, code: i32) -> ! {
+        self.feat.exit.get_or_insert(code);
         if self.jobs.dying {
             // already on the way out
             unsafe { libc::_exit(code) }
@@ -774,6 +796,7 @@ fn remake_makefiles(m: &mut Make, args: &[Bytes], start_dir: i32) {
 }
 
 fn reexec(m: &mut Make, args: &[Bytes], start_dir: i32) -> ! {
+    m.rec_abandon();
     m.remove_intermediates(false);
     m.unload(None);
     let mut argv: Vec<Bytes> = vec![args[0].clone()];

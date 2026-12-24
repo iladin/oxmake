@@ -73,7 +73,7 @@ const TABLE: &[(&str, u8, &[&str], Arg)] = &[
     ("warn", 0, &["warn"], Arg::Opt),
     ("warn-undefined-variables", 0, &["warn-undefined-variables"], Arg::No),
     // extensions
-    ("explain", 0, &["explain"], Arg::No),
+    ("explain", 0, &["explain"], Arg::Opt),
     ("graph", 0, &["graph"], Arg::Opt),
     ("list", 0, &["list"], Arg::No),
     ("profile", 0, &["profile"], Arg::Opt),
@@ -88,7 +88,48 @@ const TABLE: &[(&str, u8, &[&str], Arg)] = &[
     ("compile-commands", 0, &["compile-commands"], Arg::Opt),
     ("log-dir", 0, &["log-dir"], Arg::Req),
     ("affected", 0, &["affected"], Arg::Req),
+    ("changed", 0, &["changed"], Arg::Opt),
+    ("only", 0, &["only"], Arg::No),
+    ("fail-fast", 0, &["fail-fast"], Arg::No),
+    ("deadline", 0, &["deadline"], Arg::Req),
+    ("slow-first", 0, &["slow-first"], Arg::No),
+    ("max-mem", 0, &["max-mem"], Arg::Req),
+    ("bench", 0, &["bench"], Arg::Opt),
+    ("repro-check", 0, &["repro-check"], Arg::No),
+    ("notify", 0, &["notify"], Arg::Opt),
+    ("yes", 0, &["yes"], Arg::No),
+    ("quiet-ok", 0, &["quiet-ok"], Arg::No),
+    ("why", 0, &["why"], Arg::Req),
+    ("tree", 0, &["tree"], Arg::Opt),
+    ("vars", 0, &["vars"], Arg::Opt),
+    ("trace-var", 0, &["trace-var"], Arg::Req),
+    ("expand", 0, &["expand"], Arg::Req),
+    ("stats", 0, &["stats"], Arg::No),
+    ("clean", 0, &["clean"], Arg::No),
+    ("prefix-output", 0, &["prefix-output"], Arg::No),
+    ("summary", 0, &["summary"], Arg::No),
+    ("junit", 0, &["junit"], Arg::Req),
+    ("events", 0, &["events"], Arg::Req),
+    ("github", 0, &["github"], Arg::No),
+    ("html", 0, &["html"], Arg::Opt),
+    ("completions", 0, &["completions"], Arg::Req),
+    ("init", 0, &["init"], Arg::No),
+    ("cache-stats", 0, &["cache-stats"], Arg::No),
+    ("cache-prune", 0, &["cache-prune"], Arg::Req),
+    ("record", 0, &["record"], Arg::No),
+    ("rewind", 0, &["rewind"], Arg::Opt),
+    ("mcp", 0, &["mcp"], Arg::Opt),
+    ("diagnose", 0, &["diagnose"], Arg::Opt),
 ];
+
+fn gnu_len() -> usize {
+    TABLE.iter().position(|t| t.0 == "explain").unwrap()
+}
+/// Long options worth offering in shell completion.
+pub fn long_options() -> Vec<(&'static str, bool)> {
+    let hidden = ["jobserver-auth", "jobserver-fds", "sync-mutex", "temp-stdin"];
+    TABLE.iter().flat_map(|t| t.2.iter().map(move |n| (*n, t.3 == Arg::Req))).filter(|x| !hidden.contains(&x.0)).collect()
+}
 
 /// A value that remembers how strongly it was set.
 #[derive(Clone, Debug, Default)]
@@ -164,9 +205,13 @@ pub struct Opts {
     pub compdb: Option<String>,
     pub log_dir: Option<String>,
     pub affected: Vec<String>,
+    /// the remaining extension options, by name
+    pub x: Map<&'static str, String>,
     /// problems found while decoding; fatal ones are prefixed with `!`
     pub errors: Vec<String>,
     pub usage: bool,
+    /// report unknown options even when they don't come from the command line
+    strict: bool,
 }
 
 fn act(t: &str) -> Option<WAct> {
@@ -214,6 +259,32 @@ fn show_warn(w: &WarnSpec) -> String {
 }
 
 impl Opts {
+    pub fn on(&self, n: &str) -> bool {
+        self.x.contains_key(n)
+    }
+    pub fn val(&self, n: &str) -> Option<&str> {
+        self.x.get(n).map(|v| v.as_str())
+    }
+    /// Project defaults from `.oxmakerc`: options only, one or more per line, `#` comments.
+    pub fn from_rc(t: &[u8]) -> Opts {
+        let mut w = Vec::new();
+        for l in t.split(|c| *c == b'\n') {
+            if ltrim(l).first() != Some(&b'#') {
+                w.extend(crate::job::shell_words(l))
+            }
+        }
+        let mut o = Opts::default();
+        for a in w.iter().filter(|a| a.first() != Some(&b'-') && !a.contains(&b'=')) {
+            o.err(format!("!.oxmakerc: '{}' is not an option (write --name=value)", lossy(a)))
+        }
+        // decoded as command-line words so mistakes are reported, but weaker than real ones
+        o.strict = true;
+        o.decode(&w, Src::Env);
+        o.strict = false;
+        o.goals.clear();
+        o.dirs.clear();
+        o
+    }
     pub fn warn_action(&self, i: usize) -> WAct {
         let v = &self.warn_var;
         let c = self.warn.as_ref();
@@ -289,6 +360,7 @@ impl Opts {
             "j" => {
                 let n = match &sval {
                     None => 0,
+                    Some(t) if t == "auto" => std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
                     Some(t) => match t.trim().parse::<u32>() {
                         Ok(n) if n > 0 => n,
                         _ => {
@@ -358,7 +430,15 @@ impl Opts {
             "warn-undefined-variables" => {
                 self.warn.get_or_insert_with(Default::default).each[W_UNDEF] = Some(WAct::Warn)
             }
-            "explain" => self.explain = true,
+            "explain" => {
+                self.explain = true;
+                if let Some(v) = &sval {
+                    if v != "json" {
+                        self.err(format!("!unknown explain format '{v}' (only json)"))
+                    }
+                    self.x.insert("explain", v.clone());
+                }
+            }
             "graph" => self.graph = Some(sval.clone().unwrap_or("dot".into())),
             "list" => self.list = true,
             "profile" => self.profile = Some(sval.clone().unwrap_or("oxmake-profile.json".into())),
@@ -373,13 +453,18 @@ impl Opts {
             "compile-commands" => self.compdb = Some(sval.clone().unwrap_or("compile_commands.json".into())),
             "log-dir" => self.log_dir = Some(sv()),
             "affected" => self.affected.extend(sv().split(',').filter(|x| !x.is_empty()).map(String::from)),
-            _ => unreachable!("option {id}"),
+            _ => match TABLE.iter().skip(gnu_len()).find(|t| t.0 == id) {
+                Some(t) => {
+                    self.x.insert(t.0, sv());
+                }
+                None => unreachable!("option {id}"),
+            },
         }
     }
 
     /// Decode a list of words as options, goals and variable assignments.
     pub fn decode(&mut self, args: &[Bytes], src: Src) {
-        let env = src != Src::Command;
+        let env = src != Src::Command && !self.strict;
         let mut i = 0;
         let mut only_args = false;
         while i < args.len() {
@@ -401,7 +486,8 @@ impl Opts {
                 let n = lossy(n).into_owned();
                 let mut hits: Vec<_> = TABLE.iter().filter(|t| t.2.contains(&n.as_str())).collect();
                 if hits.is_empty() {
-                    hits = TABLE.iter().filter(|t| t.2.iter().any(|x| x.starts_with(&n))).collect()
+                    // only GNU make's own options can be shortened, so an extension never makes `--dry` ambiguous
+                    hits = TABLE[..gnu_len()].iter().filter(|t| t.2.iter().any(|x| x.starts_with(&n))).collect()
                 }
                 if hits.len() != 1 {
                     if !env {
@@ -620,6 +706,11 @@ impl Opts {
                 add(if v.is_empty() { format!("--{n}") } else { format!("--{n}={v}") }.as_bytes())
             }
         }
+        for n in ["fail-fast", "max-mem", "quiet-ok", "yes"] {
+            if let Some(v) = self.x.get(n) {
+                add(if v.is_empty() { format!("--{n}") } else { format!("--{n}={v}") }.as_bytes())
+            }
+        }
         if self.content_hash {
             add(b"--content-hash")
         }
@@ -708,7 +799,7 @@ Extensions:
   --cache[=DIR]               Reuse outputs of .CACHE targets by content.
   --compile-commands[=FILE]   Write compile_commands.json, then exit.
   --content-hash              Compare prerequisites by content, not just time.
-  --explain                   Say why each goal would be rebuilt; run nothing.
+  --explain[=json]            Say why each goal would be rebuilt; run nothing.
   --graph[={dot|mermaid|json}]
                               Print the dependency graph of the goals.
   --lint                      Check the makefile for likely mistakes.
@@ -720,6 +811,49 @@ Extensions:
   --timeout=TIME              Kill recipes that run longer than TIME (30s, 5m).
   --track-recipes             Rebuild when a target's recipe text changes.
   --watch                     Rebuild the goals whenever their sources change.
+
+Time travel and AI:
+  --record                    Record the build in .oxmake-rec for --rewind.
+  --rewind[=N]                Step backwards and forwards through a recorded build.
+  --mcp[=readonly]            Serve the makefile to AI tools over MCP on stdio.
+  --diagnose[=CMD]            On failure, write a brief and pipe it to CMD.
+
+Choosing and scheduling work:
+  -jauto                      One job per available processor.
+  --changed[=REF]             Build only targets affected by git changes since REF.
+  --deadline=TIME             Stop the whole build after TIME.
+  --fail-fast                 Kill running recipes as soon as one fails.
+  --max-mem=PERCENT           Start no new job while memory use is above PERCENT.
+  --only                      Run the goals' recipes, ignoring their prerequisites.
+  --slow-first                Start the longest chains first, from past timings.
+  --yes                       Answer yes to every .CONFIRM.
+
+Looking around:
+  --clean                     Delete files the makefile knows how to make.
+  --expand=TEXT               Print TEXT after expansion.
+  --stats                     Size and shape of the dependency graph.
+  --trace-var=NAME            Report every assignment to NAME.
+  --tree[=DEPTH]              Print the goals' prerequisites as a tree.
+  --vars[=PATTERN]            List variables with where they were set.
+  --why=TARGET                Show how the goals lead to TARGET.
+
+Output and reports:
+  --events=FILE               Write one JSON object per build event.
+  --github                    Emit GitHub Actions annotations for errors.
+  --html[=FILE]               Write a build timeline as a web page.
+  --junit=FILE                Write results as JUnit XML.
+  --notify[=CMD]              Run CMD (or send a desktop note) when done.
+  --prefix-output             Start each output line with its target.
+  --quiet-ok                  Show a recipe's output only if it fails.
+  --summary                   Finish with a one-line summary.
+
+Tools:
+  --bench[=N]                 Build the goals N times and report timings.
+  --cache-prune=AGE|SIZE      Trim the build cache (30d, 5G), then exit.
+  --cache-stats               Show the build cache's size, then exit.
+  --completions=SHELL         Print completions for bash, zsh or fish.
+  --init                      Write a starter Makefile for this directory.
+  --repro-check               Build twice and compare the outputs.
 ";
 
 #[cfg(test)]
