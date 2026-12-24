@@ -124,6 +124,31 @@ fn dot_str(n: &str) -> String {
 
 // ---- --affected -------------------------------------------------------------------------
 
+/// One spelling per file: `refs/../strbuf.h`, `./strbuf.h` and `$PWD/strbuf.h` all become `strbuf.h`.
+/// Compilers write the first kind into depfiles, `git diff` prints the last.
+fn one_spelling(n: &[u8], cwd: &[u8]) -> Bytes {
+    let abs = n.starts_with(b"/");
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for p in n.split(|c| *c == b'/') {
+        match p {
+            b"" | b"." => {}
+            b".." if parts.last().is_some_and(|l| *l != b"..") => {
+                parts.pop();
+            }
+            b".." if abs => {}
+            _ => parts.push(p),
+        }
+    }
+    let j = parts.join(&b'/');
+    if !abs {
+        return j;
+    }
+    match j.strip_prefix(cwd.strip_prefix(b"/").unwrap_or(cwd)).and_then(|r| r.strip_prefix(b"/")) {
+        Some(r) => r.to_vec(),
+        None => [b"/", &j[..]].concat(),
+    }
+}
+
 pub fn affected(m: &mut Make, goals: &[FileId]) {
     let mut names: Vec<Bytes> = Vec::new();
     for a in m.o.affected.clone() {
@@ -148,11 +173,16 @@ pub fn affected(m: &mut Make, goals: &[FileId]) {
             }
         }
     }
+    let cwd = std::env::current_dir().map(|p| std::os::unix::ffi::OsStringExt::into_vec(p.into_os_string())).unwrap_or_default();
+    let mut same: Map<Bytes, Vec<FileId>> = Default::default();
+    for f in &all {
+        same.entry(one_spelling(&m.files[*f].name, &cwd)).or_default().push(*f)
+    }
     let mut hit: Set<FileId> = Default::default();
     let mut stack: Vec<FileId> = Vec::new();
     for n in names {
-        match m.lookup_file(&n).filter(|f| all.contains(f)) {
-            Some(f) => stack.push(f),
+        match same.get(&one_spelling(&n, &cwd)) {
+            Some(f) => stack.extend(f),
             None if m.makefiles.iter().any(|k| k.name[..] == n[..]) => {
                 // a makefile change can affect anything
                 stack.extend(all.iter().filter(|f| m.files[**f].cmds.is_some()))
@@ -162,7 +192,8 @@ pub fn affected(m: &mut Make, goals: &[FileId]) {
     }
     while let Some(f) = stack.pop() {
         if hit.insert(f) {
-            stack.extend(back.get(&f).into_iter().flatten().copied())
+            stack.extend(back.get(&f).into_iter().flatten().copied());
+            stack.extend(same.get(&one_spelling(&m.files[f].name, &cwd)).into_iter().flatten().copied())
         }
     }
     let mut o = Vec::new();
@@ -495,6 +526,12 @@ fn cycles(m: &mut Make, roots: &[FileId], found: &mut Vec<Issue>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn spellings() {
+        for (a, b) in [("refs/../s.h", "s.h"), ("./s.h", "s.h"), ("/w/a//s.h", "a/s.h"), ("/wx/s.h", "/wx/s.h"), ("../s.h", "../s.h"), ("a/../../s.h", "../s.h")] {
+            assert_eq!(one_spelling(a.as_bytes(), b"/w"), b.as_bytes(), "{a}")
+        }
+    }
     #[test]
     fn finds_refs() {
         let (mut r, mut l) = (Vec::new(), Default::default());

@@ -379,6 +379,19 @@ fn f18_affected() {
 }
 
 #[test]
+fn f18_affected_sees_every_spelling_of_a_path() {
+    // compilers write "refs/../s.h" into depfiles; git calls the same file "s.h"
+    let d = Dir::new("app: refs/a.o b.o ; :\nrefs/a.o: refs/../s.h ; :\nb.o: ./s.h ; :\ns.h: s.in ; :\n");
+    d.put("s.in", "");
+    for f in ["s.h", "s.in", "./s.h", "refs/../s.in"] {
+        let o = d.ok(&[&format!("--affected={f}")]);
+        for t in ["app", "refs/a.o", "b.o"] {
+            assert!(o.lines().any(|l| l == t), "{f}: {o}")
+        }
+    }
+}
+
+#[test]
 fn f19_lint() {
     let d = Dir::new(concat!(
         "SRC = $(shell ls)\nall: clean $(SRC) x.o\n\techo $(SRC) $(SRC) $(TYPO)\n",
