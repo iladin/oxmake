@@ -35,8 +35,6 @@ pub enum Flavor {
     Expand,
     Append,
     Shell,
-    /// a value appended verbatim (used for pattern-specific `+=`)
-    AppendValue,
 }
 pub struct Var {
     pub name: Str,
@@ -135,7 +133,6 @@ pub struct File {
     pub renamed: Option<FileId>,
     pub vars: Option<VarSet>,
     pub scope: Option<Scope>,
-    pub pat_searched: bool,
     pub parent: Option<FileId>,
     pub waiters: Vec<FileId>,
     pub npending: usize,
@@ -171,7 +168,6 @@ pub struct File {
     pub must: bool,
     pub seen: bool,
     pub wait_here: bool,
-    pub suffix_builtin: bool,
     pub doc: Option<Str>,
     pub group: Option<Str>,
 }
@@ -194,7 +190,6 @@ pub struct PatRule {
     pub cmds: Option<Rc<Cmds>>,
     pub terminal: bool,
     pub in_use: bool,
-    pub builtin: bool,
     pub removed: bool,
 }
 
@@ -256,7 +251,6 @@ pub struct MkFile {
 
 pub struct Make {
     pub prog: String,
-    pub argv0: Bytes,
     pub level: u32,
     pub restarts: u32,
     pub o: crate::opts::Opts,
@@ -276,7 +270,6 @@ pub struct Make {
     /// definition site of the variable being expanded, for errors in its text
     pub var_floc: Option<Floc>,
     pub finish_count: u64,
-    pub in_ref_warn: bool,
     // reader
     pub cond: Vec<crate::parse::Cond>,
     pub makefiles: Vec<MkFile>,
@@ -287,7 +280,6 @@ pub struct Make {
     pub posix: bool,
     pub one_shell: bool,
     pub include_dirs: Vec<Bytes>,
-    pub default_goal_seen: Option<Str>,
     // graph
     pub files: Vec<File>,
     pub names: Map<Str, FileId>,
@@ -303,7 +295,6 @@ pub struct Make {
     pub silent_all: bool,
     pub delete_on_error: bool,
     pub default_file: Option<FileId>,
-    pub ambiguous_cache: Option<()>,
     // update engine
     pub goals: Vec<Goal>,
     pub cur_root: usize,
@@ -319,7 +310,6 @@ pub struct Make {
     pub out: crate::output::Output,
     pub loaded: Vec<crate::load::Loaded>,
     pub ext_funcs: Map<Str, crate::load::ExtFunc>,
-    pub shuffle_rng: u64,
     pub feat: crate::ext::Feat,
 }
 

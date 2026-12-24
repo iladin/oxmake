@@ -169,11 +169,6 @@ pub struct Opts {
     pub usage: bool,
 }
 
-pub fn parse_warn(t: &str) -> Result<WarnSpec, String> {
-    let mut w = WarnSpec::default();
-    merge_warn(&mut w, t)?;
-    Ok(w)
-}
 fn act(t: &str) -> Option<WAct> {
     Some(match t {
         "ignore" => WAct::Ignore,

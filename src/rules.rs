@@ -30,7 +30,6 @@ impl Make {
         cmds: Option<Rc<Cmds>>,
         terminal: bool,
         overrides: bool,
-        builtin: bool,
     ) {
         for r in &mut self.rules {
             if !r.removed
@@ -44,7 +43,7 @@ impl Make {
                 r.removed = true
             }
         }
-        self.rules.push(PatRule { targets, tnames, deps, cmds, terminal, in_use: false, builtin, removed: false });
+        self.rules.push(PatRule { targets, tnames, deps, cmds, terminal, in_use: false, removed: false });
     }
 
     /// Turn `.a.b:` targets into `%.b: %.a` rules.
@@ -54,12 +53,12 @@ impl Make {
         let sfx: Vec<Str> = self.files[sf].deps.iter().map(|d| d.name.clone()).collect();
         for d in &sfx {
             self.suffix_rule(d, None, None);
-            if let Some((c, b)) = self.suffix_cmds(d) {
-                self.suffix_rule(b"", Some(d), Some((c, b)))
+            if let Some(c) = self.suffix_cmds(d) {
+                self.suffix_rule(b"", Some(d), Some(c))
             }
             for e in &sfx {
                 let n = [&d[..], &e[..]].concat();
-                if let Some((c, b)) = self.suffix_cmds(&n) {
+                if let Some(c) = self.suffix_cmds(&n) {
                     if &e[..] == b".a" {
                         // `.x.a:` also covers archive members: (%.o): %.x
                         let t = b"(%.o)".to_vec();
@@ -71,15 +70,14 @@ impl Make {
                             Some(c.clone()),
                             false,
                             false,
-                            b,
                         );
                     }
-                    self.suffix_rule(e, Some(d), Some((c, b)))
+                    self.suffix_rule(e, Some(d), Some(c))
                 }
             }
         }
     }
-    fn suffix_cmds(&mut self, n: &[u8]) -> Option<(Rc<Cmds>, bool)> {
+    fn suffix_cmds(&mut self, n: &[u8]) -> Option<Rc<Cmds>> {
         let f = self.lookup_file(n)?;
         let c = self.files[f].cmds.clone()?;
         if !self.files[f].deps.is_empty() {
@@ -90,16 +88,12 @@ impl Make {
                 self.err(c.floc.as_ref(), "warning: ignoring prerequisites on suffix rule definition")
             }
         }
-        Some((c, self.files[f].builtin))
+        Some(c)
     }
-    fn suffix_rule(&mut self, target: &[u8], source: Option<&[u8]>, cmds: Option<(Rc<Cmds>, bool)>) {
+    fn suffix_rule(&mut self, target: &[u8], source: Option<&[u8]>, cmds: Option<Rc<Cmds>>) {
         let t = [b"%", target].concat();
         let deps = source.map(|x| vec![Dep::new(s(&[b"%", x].concat()))]).unwrap_or_default();
-        let (c, b) = match cmds {
-            Some((c, b)) => (Some(c), b),
-            None => (None, true),
-        };
-        self.add_pattern_rule(vec![Pat { text: t.clone(), pct: Some(0) }], vec![s(&t)], deps, c, false, false, b);
+        self.add_pattern_rule(vec![Pat { text: t.clone(), pct: Some(0) }], vec![s(&t)], deps, cmds, false, false);
     }
 
     pub fn is_suffix_rule_name(&self, _n: &[u8]) -> bool {
@@ -439,7 +433,7 @@ impl Make {
     }
 
     /// Does any `%` target carrying `flag` match this name?
-    fn pattern_flag(&self, name: &[u8], flag: impl Fn(&File) -> bool) -> bool {
+    pub fn pattern_flag(&self, name: &[u8], flag: impl Fn(&File) -> bool) -> bool {
         self.feat.flag_patterns.iter().any(|&f| flag(&self.files[f]) && Pat::new(&self.files[f].name).matches(name).is_some())
     }
 }

@@ -43,6 +43,7 @@ pub struct Job {
     pgroup: bool,
     pub attempt: u32,
     dontcare: bool,
+    logged: bool,
 }
 
 pub struct JobServer {
@@ -128,7 +129,9 @@ fn direct_argv(l: &[u8]) -> Option<Vec<Bytes>> {
             b'\\' => {
                 i += 1;
                 match l.get(i) {
-                    None | Some(b'\n') => return None,
+                    None => return None,
+                    // a line continuation vanishes, exactly as it would in the shell
+                    Some(b'\n') => {}
                     Some(&x) => cur.get_or_insert_with(Vec::new).push(x),
                 }
             }
@@ -169,9 +172,8 @@ pub fn build_argv(line: &[u8], shell: &[u8], flags: &[u8]) -> Option<Vec<Bytes>>
     let simple_flags = matches!(trim(flags), b"-c" | b"-ec");
     if shell == b"/bin/sh" && simple_flags {
         if let Some(v) = direct_argv(l) {
-            if !v.is_empty() {
-                return Some(v);
-            }
+            // nothing but continuations and blanks: no command at all
+            return (!v.is_empty()).then_some(v);
         }
     }
     let mut v = shell_words(shell);
@@ -801,6 +803,7 @@ impl Make {
         let saved = self.expanding_floc.take();
         let mut out = Vec::new();
         let mut off = 0;
+        let mut plain = false;
         for (l, fl) in chopped.iter() {
             self.expanding_floc = c.floc.as_ref().map(|x| Floc { file: x.file.clone(), line: x.line + off });
             let e = if l.contains(&b'$') { self.in_file_scope(Some(f), |m| m.expand(l)) } else { l.clone() };
@@ -815,18 +818,26 @@ impl Make {
                     let (r, fx) = take_flags(x);
                     t.extend_from_slice(if fx != 0 && (i == 0 || is_posix_shell(&sh)) { r } else { x })
                 }
+                plain |= (fl | f2) & F_RECURSE == 0;
                 out.push((t, fl | f2, off));
             } else {
+                let mut fx = *fl;
                 for x in split_lines(&e) {
                     let (r, f2) = take_flags(x);
+                    fx |= f2;
                     if !trim(r).is_empty() {
                         out.push((r.to_vec(), fl | f2, off))
                     }
                 }
+                plain |= fx & F_RECURSE == 0
             }
             off += 1 + l.iter().filter(|&&c| c == b'\n').count();
         }
         self.expanding_floc = saved;
+        // under -n a target counts as remade unless its whole recipe is recursive makes
+        if plain {
+            self.files[f].touched = true
+        }
         out
     }
 
@@ -841,6 +852,7 @@ impl Make {
         if blank_recipe {
             self.files[f].status = Status::Success;
             self.files[f].ran = true;
+            self.files[f].touched |= self.chop(&c).iter().any(|l| l.1 & F_RECURSE == 0);
             return self.finished(f);
         }
         self.in_file_scope(Some(f), |m| m.set_automatic(f, false));
@@ -849,7 +861,15 @@ impl Make {
             self.files[p].mtime_before = self.files[p].mtime;
         }
         self.files[f].ran = true;
-        let ctx = if self.o.log_dir.is_some() && !self.o.just_print { self.force_ctx() } else { self.new_ctx() };
+        let ctx = if self.o.log_dir.is_some() && !self.o.just_print {
+            // one file for both streams keeps the log in order
+            let same = std::mem::replace(&mut self.out.same_file, true);
+            let c = self.force_ctx();
+            self.out.same_file = same;
+            c
+        } else {
+            self.new_ctx()
+        };
         let next = ctx.or(self.out.cur);
             let saved = std::mem::replace(&mut self.out.cur, next);
         if !self.o.just_print && !self.o.question && !self.o.touch && self.before_recipe(f) {
@@ -893,6 +913,7 @@ impl Make {
             pgroup: lim.timeout.is_some(),
             attempt: 0,
             dontcare: self.files[f].dontcare,
+            logged: false,
         };
         self.progress(f);
         self.run_lines(j);
@@ -912,9 +933,6 @@ impl Make {
             let (text, flags, _) = j.lines[j.idx].clone();
             let rec = flags & F_RECURSE != 0;
             j.noerror = flags & F_NOERROR != 0;
-            if self.o.question && !rec {
-                return self.finalize(j, Status::Question);
-            }
             if self.o.touch && !rec {
                 j.idx += 1;
                 continue;
@@ -932,6 +950,20 @@ impl Make {
                 j.idx += 1;
                 continue;
             };
+            if self.o.question && !rec {
+                return self.finalize(j, Status::Question);
+            }
+            if self.o.explain && self.o.just_print {
+                // the reason was already given; run nothing, not even sub-makes
+                self.files[j.file].touched = true;
+                self.commands_started += 1;
+                let root = self.files[j.file].root;
+                if let Some(g) = self.goals.get_mut(root) {
+                    g.changed = true
+                }
+                j.idx += 1;
+                continue;
+            }
             let silent = self.o.is_silent() || self.silent_all || flags & F_SILENT != 0 || self.feat.silent.contains(&j.file);
             // recursive makes keep their own output in order, so don't buffer around them
             let mode = self.sync_mode();
@@ -1021,6 +1053,7 @@ impl Make {
         self.cmd_generation += 1;
         if self.sync_mode() == Sync::Line {
             if let Some(c) = j.ctx {
+                self.log_output(j.file, c.out, !std::mem::replace(&mut j.logged, true));
                 self.dump_ctx(c)
             }
         }
@@ -1133,6 +1166,7 @@ impl Make {
         let (f, dontcare) = (j.file, j.dontcare);
         self.note_done(&j, st);
         if let Some(c) = j.ctx {
+            self.log_output(f, c.out, !j.logged);
             self.close_ctx(c)
         }
         self.files[f].status = st;
@@ -1167,6 +1201,7 @@ mod tests {
         assert_eq!(build_argv(b"a | b", b"/bin/sh", b"-c").unwrap().len(), 3);
         assert_eq!(build_argv(b"X=1 b", b"/bin/sh", b"-c").unwrap()[0], b"/bin/sh");
         assert_eq!(build_argv(b"cc -DX=1", b"/bin/sh", b"-c").unwrap()[1], b"-DX=1");
+        assert_eq!(build_argv(b"cc a \\\n  b\\\nc", b"/bin/sh", b"-c").unwrap(), vec![b"cc".to_vec(), b"a".to_vec(), b"bc".to_vec()]);
         assert_eq!(build_argv(b"cd x", b"/bin/sh", b"-c").unwrap()[0], b"/bin/sh");
     }
     #[test]

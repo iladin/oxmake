@@ -140,7 +140,7 @@ impl Make {
     }
 
     fn report_goal(&mut self, i: usize) {
-        if self.rebuilding_makefiles || self.goals[i].changed || self.o.is_silent() || self.o.question {
+        if self.rebuilding_makefiles || self.goals[i].changed || self.o.is_silent() || self.o.question || self.o.explain {
             return;
         }
         let f = self.resolve(self.goals[i].file);
@@ -206,7 +206,12 @@ impl Make {
         true
     }
 
-    fn try_implicit_once(&mut self, f: FileId) {
+    pub fn try_implicit_once(&mut self, f: FileId) {
+        self.find_recipe(f);
+        // the depfile's name may use the stem, so it comes after the rule is known
+        self.add_depfile(f)
+    }
+    fn find_recipe(&mut self, f: FileId) {
         let x = &self.files[f];
         if x.cmds.is_some() || x.phony {
             return;
@@ -254,7 +259,7 @@ impl Make {
         }
     }
 
-    fn prepare(&mut self, f: FileId) {
+    pub fn prepare(&mut self, f: FileId) {
         if !self.files[f].snapped {
             self.expand_deps(f);
             self.add_file_extras(f)
@@ -265,7 +270,7 @@ impl Make {
     fn add_file_extras(&mut self, f: FileId) {
         let v = match self.files[f].vars.as_ref().and_then(|v| v.borrow().get(&b".EXTRA_PREREQS"[..]).cloned()) {
             Some(v) => v,
-            None => return self.add_ext_deps(f),
+            None => return,
         };
         let mut e = self.in_file_scope(Some(f), |m| m.expand_var(&v));
         if self.second_expansion && e.contains(&b'$') {
@@ -275,11 +280,7 @@ impl Make {
             })
         }
         let own: Vec<Dep> = self.extra_deps(&e).into_iter().filter(|d| d.file != Some(f)).collect();
-        // a target-specific setting replaces the global one
-        let global: Vec<Option<FileId>> = self.feat.global_extra.iter().map(|d| d.file).collect();
-        let _ = global;
-        self.files[f].deps.extend(own);
-        self.add_ext_deps(f)
+        self.files[f].deps.extend(own)
     }
 
     fn consider_one(&mut self, f: FileId) -> Visit {
@@ -326,18 +327,22 @@ impl Make {
             self.dbg('b', &[b"File '", &name, b"' does not exist."])
         }
         let mut must = noexist || self.files[f].must;
+        let gone = noexist;
+        let mut noexist = noexist;
         if self.files[f].grouped {
             // explicit groups are updated together: the oldest member decides
             for p in self.files[f].also_make.clone() {
                 let m = self.mtime(p, true);
                 if m == mt::NONE {
-                    must = true
+                    must = true;
+                    noexist = true
                 } else {
                     this = this.min(m)
                 }
             }
         }
         self.try_implicit_once(f);
+        must |= self.files[f].must;
         if self.files[f].state == CState::Finished || self.files[f].state == CState::Running {
             self.files[f].updating = false;
             return self.consider_one(f);
@@ -420,11 +425,13 @@ impl Make {
                     must = true
                 }
                 deps_changed |= x.ran || m == mt::NONE;
-                if m == mt::NONE || m > this || x.phony {
+                if (noexist || m > this || m == mt::NONE && !x.intermediate) && !newer.contains(&x.name) {
                     newer.push(x.name.clone())
                 }
             }
-            self.files[f].deps[i].changed = noexist || m > this || m == mt::NONE || x_phony(&self.files[d]) || self.o.always_make;
+            // a file that is allowed to be missing isn't news to its dependents
+            let missing = m == mt::NONE && !self.files[d].intermediate;
+            self.files[f].deps[i].changed = noexist || m > this || missing || self.o.always_make;
         }
         let x = &self.files[f];
         let mut why = "";
@@ -460,8 +467,12 @@ impl Make {
                 self.files[e].ignore_vpath = true
             }
         }
-        if self.o.dbg('w') && self.files[f].cmds.is_some() {
-            self.explain_line(f, noexist, why, &newer)
+        if self.o.explain && self.o.just_print && self.files[f].cmds.is_some() {
+            if self.chop(&self.files[f].cmds.clone().unwrap()).iter().any(|(l, _)| !trim(l).is_empty()) {
+                self.explain_rebuild(f, noexist, why, this)
+            }
+        } else if self.o.dbg('w') && self.files[f].cmds.is_some() {
+            self.explain_line(f, gone, why, &newer)
         }
         self.remake(f);
         match self.files[f].state {
@@ -522,7 +533,13 @@ impl Make {
     /// Would `d` force its parent (last modified at `this`) to be remade?
     fn check_dep(&mut self, d: FileId, this: i64, must: &mut bool) -> Visit {
         let x = &self.files[d];
-        if x.phony || !x.intermediate || x.state == CState::Finished {
+        let mut direct = x.phony || !x.intermediate || x.state == CState::Finished;
+        if !direct && x.state == CState::NotStarted {
+            // an intermediate file that is already there gets no special treatment
+            direct = self.mtime(d, true) != mt::NONE
+        }
+        let d = self.resolve(d);
+        if direct {
             let v = self.consider(d);
             if let Done(_) = v {
                 let m = self.mtime(d, true);
@@ -532,7 +549,7 @@ impl Make {
             }
             return v;
         }
-        if x.state != CState::NotStarted {
+        if self.files[d].state != CState::NotStarted {
             return self.consider(d);
         }
         self.try_implicit_once(d);
@@ -601,10 +618,10 @@ impl Make {
             Some(l) => [&l.file[..], format!(":{}", l.line).as_bytes()].concat(),
             None => b"<builtin>".to_vec(),
         };
-        let r: Bytes = if noexist && !self.files[f].phony {
-            b"target does not exist".to_vec()
-        } else if self.files[f].phony {
+        let r: Bytes = if self.files[f].phony {
             b"target is .PHONY".to_vec()
+        } else if noexist {
+            b"target does not exist".to_vec()
         } else if !why.is_empty() {
             why.as_bytes().to_vec()
         } else if newer.is_empty() {
@@ -612,8 +629,12 @@ impl Make {
         } else {
             join(newer, b' ')
         };
-        let r = if self.files[f].phony && noexist { b"target does not exist".to_vec() } else { r };
-        let m = [&at[..], b": update target '", &self.files[f].name, b"' due to: ", &r, b"\n"].concat();
+        let mut names = self.files[f].name.to_vec();
+        for p in &self.files[f].also_make {
+            names.extend_from_slice(b"', '");
+            names.extend_from_slice(&self.files[*p].name)
+        }
+        let m = [&at[..], b": update target '", &names, b"' due to: ", &r, b"\n"].concat();
         self.sout(&m)
     }
 
@@ -853,13 +874,15 @@ impl Make {
     // ---- cleanup ------------------------------------------------------------------------
 
     pub fn remove_intermediates(&mut self, sig: bool) {
-        if self.o.question || self.o.touch || self.all_secondary {
+        if self.o.question || self.o.touch || self.all_secondary || self.o.explain {
             return;
         }
         let mut first = true;
         for f in 0..self.files.len() {
             let x = &self.files[f];
-            if !x.intermediate || x.precious || x.secondary || x.notintermediate || x.cmd_target || !x.ran || x.renamed.is_some() {
+            // a file that was here before we started isn't ours to delete
+            let ours = x.mtime_before == mt::NONE || x.mtime_before == mt::UNKNOWN;
+            if !ours || !x.intermediate || x.precious || x.secondary || x.notintermediate || x.cmd_target || !x.ran || x.renamed.is_some() {
                 continue;
             }
             if x.status == Status::None && x.state != CState::Running {
@@ -892,9 +915,6 @@ impl Make {
     }
 }
 
-fn x_phony(f: &File) -> bool {
-    f.phony
-}
 impl File {
     /// Double-colon rules without prerequisites always run; ones without a recipe never do.
     fn dc_is_empty_rule(&self) -> bool {

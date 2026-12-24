@@ -1,0 +1,14 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release
+      - run: cargo test --release
+      - name: GNU make regression suite
+        run: |
+          tests/compat.sh | tee compat.txt
+          # 8 known differences, all in the order names are listed
+          test "$(sed -n 's/^\([0-9]*\) Tests\{0,1\} in .*/\1/p' compat.txt)" -le 8

@@ -72,6 +72,9 @@ impl Make {
             origin = Origin::EnvOverride
         }
         self.check_var_name(name, origin);
+        if crate::ext::is_ext_var(name) {
+            self.feat.vars_used = true
+        }
         let mut m = set.borrow_mut();
         if let Some(v) = m.get(name) {
             let mut b = v.borrow_mut();
@@ -177,7 +180,7 @@ impl Make {
                 let cmd = self.expand(value);
                 (self.shell(&cmd, false), true)
             }
-            Flavor::Append | Flavor::AppendValue => {
+            Flavor::Append => {
                 let old = if target.is_some() { set.borrow().get(name).cloned() } else { self.lookup(name) };
                 match old {
                     None if target.is_some() => {
@@ -229,13 +232,13 @@ impl Make {
             }
         }
         if target.is_none() {
-            self.special_assigned(name, origin, &v);
+            self.special_assigned(name, &v);
         }
         Some(v)
     }
 
     /// Side effects of assigning to variables make itself watches.
-    fn special_assigned(&mut self, name: &[u8], origin: Origin, v: &VarRef) {
+    fn special_assigned(&mut self, name: &[u8], v: &VarRef) {
         match name {
             b".RECIPEPREFIX" => self.recipe_prefix = v.borrow().value.first().copied().unwrap_or(b'\t'),
             b".WARNINGS" => {
@@ -330,8 +333,7 @@ impl Make {
                 p.export,
                 p.floc.clone(),
             );
-            let fl2 = if fl == Flavor::Simple { Flavor::Simple } else { fl };
-            let v = if fl2 == Flavor::Simple {
+            let v = if fl == Flavor::Simple {
                 // already expanded when the makefile was read
                 if c && self.lookup(&n).is_some() {
                     None
@@ -339,7 +341,7 @@ impl Make {
                     Some(self.define_in(&set, &n, &val, org, false, floc))
                 }
             } else {
-                self.assign(&n, &val, org, fl2, c, Some(&set), floc)
+                self.assign(&n, &val, org, fl, c, Some(&set), floc)
             };
             if let Some(v) = v {
                 let mut b = v.borrow_mut();

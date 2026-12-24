@@ -76,14 +76,31 @@ impl Make {
         }
         f
     }
+    /// With a bare `.SECONDARY:`, files met during the build are secondary too.
+    fn new_is_secondary(&self, name: &[u8]) -> bool {
+        self.all_secondary && !self.pattern_flag(name, |f| f.notintermediate)
+    }
     pub fn enter(&mut self, name: &[u8]) -> FileId {
         if let Some(f) = self.names.get(name) {
             return self.resolve(*f);
         }
         let id = self.files.len();
+        let sec = self.new_is_secondary(name);
         let n = s(name);
-        self.files.push(File { name: n.clone(), hname: n.clone(), explicit: true, ..Default::default() });
+        self.files.push(File { name: n.clone(), hname: n.clone(), explicit: true, intermediate: sec, secondary: sec, ..Default::default() });
         self.names.insert(n, id);
+        id
+    }
+
+    /// Like `enter`, sharing the caller's allocation for new names.
+    pub fn enter_name(&mut self, n: &Str) -> FileId {
+        if let Some(f) = self.names.get(&n[..]) {
+            return self.resolve(*f);
+        }
+        let id = self.files.len();
+        let sec = self.new_is_secondary(n);
+        self.files.push(File { name: n.clone(), hname: n.clone(), explicit: true, intermediate: sec, secondary: sec, ..Default::default() });
+        self.names.insert(n.clone(), id);
         id
     }
 

@@ -1,7 +1,6 @@
 //! Variable expansion and the built-in function library.
 use crate::state::*;
 use crate::util::*;
-use crate::vars::*;
 use std::rc::Rc;
 
 /// name, min args, max args (0 = unlimited), expand arguments first
@@ -73,7 +72,6 @@ pub fn subst(out: &mut Bytes, text: &[u8], from: &[u8], to: &[u8]) {
 }
 
 pub fn patsubst(out: &mut Bytes, text: &[u8], pat: &Pat, rep: &Pat) {
-    let start = out.len();
     let mut any = false;
     for w in words(text) {
         if any {
@@ -94,7 +92,6 @@ pub fn patsubst(out: &mut Bytes, text: &[u8], pat: &Pat, rep: &Pat) {
             },
         }
     }
-    let _ = start;
 }
 
 pub fn abspath(w: &[u8]) -> Option<Bytes> {
@@ -217,8 +214,6 @@ impl Make {
                     (Pat::new(from), Pat::new(to))
                 } else {
                     let f = Pat::new(from).text;
-                    let n = f.len();
-                    let _ = n;
                     (
                         Pat { text: [b"%", &f[..]].concat(), pct: Some(0) },
                         Pat { text: [b"%", to].concat(), pct: Some(0) },
@@ -545,14 +540,12 @@ impl Make {
             b"notdir" => {
                 let mut first = true;
                 for w in words(&a[0]) {
-                    let b = basename(w);
-                    if !b.is_empty() {
-                        if !first {
-                            out.push(b' ')
-                        }
-                        first = false;
-                        out.extend_from_slice(b)
+                    // `dir/` has an empty last part but still counts as a word
+                    if !first {
+                        out.push(b' ')
                     }
+                    first = false;
+                    out.extend_from_slice(basename(w))
                 }
             }
             b"suffix" => {
@@ -778,8 +771,8 @@ impl Make {
         }
         // a user's own `uniq` or `reverse` wins over the extension of the same name
         let ext = if self.lookup(&name).is_some() { None } else { crate::ext::funcs::lookup(&name) };
-        let known = builtin(&name).map(|b| (b.1, b.3)).or_else(|| ext.map(|b| (b.1, true)));
-        if let Some((min, exp)) = known {
+        let known = builtin(&name).map(|b| b.1).or_else(|| ext.map(|b| b.1));
+        if let Some(min) = known {
             // arguments were already expanded; functions that expand lazily will do so again
             let args = a[1..].to_vec();
             let max = builtin(&name).map(|b| b.2).or_else(|| crate::ext::funcs::lookup(&name).map(|b| b.2)).unwrap();
@@ -790,7 +783,6 @@ impl Make {
             } else {
                 args
             };
-            let _ = exp;
             let args = if args.is_empty() && min == 0 { vec![Vec::new()] } else { args };
             return self.invoke(out, &name, min, args, None);
         }
@@ -918,13 +910,6 @@ impl Make {
         o
     }
 }
-
-#[allow(unused)]
-fn _keep(_: fn(&Scope, &[u8]) -> Option<VarRef>) {}
-#[allow(unused)]
-const _: () = {
-    let _ = lookup_in;
-};
 
 #[cfg(test)]
 mod tests {

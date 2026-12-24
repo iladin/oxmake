@@ -108,9 +108,6 @@ pub fn find_from(h: &[u8], n: &[u8], start: usize) -> Option<usize> {
     }
     None
 }
-pub fn contains(h: &[u8], c: u8) -> bool {
-    h.contains(&c)
-}
 pub fn join(items: &[Str], sep: u8) -> Bytes {
     let mut out = Vec::new();
     for (i, it) in items.iter().enumerate() {
@@ -179,6 +176,9 @@ pub fn find_unquote(b: &mut Bytes, from: usize, skip_vars: bool, stop: impl Fn(u
 /// Locate an unquoted `%`, removing quoting backslashes. Returns new text and position.
 pub fn find_percent(p: &[u8]) -> (Bytes, Option<usize>) {
     let mut v = p.to_vec();
+    if !p.contains(&b'%') {
+        return (v, None);
+    }
     let r = find_unquote(&mut v, 0, false, |c| c == b'%');
     (v, r)
 }

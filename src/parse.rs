@@ -140,6 +140,9 @@ fn parse_modifiers(line: &[u8], target: bool) -> Option<VarMod<'_>> {
 
 /// Cut a comment: an unquoted `#` outside any variable reference.
 pub fn strip_comment(b: &mut Bytes) {
+    if !b.contains(&b'#') {
+        return;
+    }
     if let Some(i) = find_unquote(b, 0, true, |c| c == b'#') {
         b.truncate(i)
     }
@@ -273,12 +276,14 @@ impl Make {
                     // keep line numbers of later recipe lines right across blank/comment lines
                     c.extend_from_slice(text);
                     c.push(b'\n');
-                    self.recipe_line_no(lno);
                     continue;
                 }
             }
             if self.feat.want_docs && line.starts_with(b"#") {
-                if let Some(d) = line.strip_prefix(b"##") {
+                if let Some(g) = line.strip_prefix(b"##@") {
+                    self.feat.group = Some(s(trim(g))).filter(|g| !g.is_empty());
+                    doc.clear()
+                } else if let Some(d) = line.strip_prefix(b"##") {
                     doc.push(trim(d).to_vec())
                 }
                 continue;
@@ -395,8 +400,7 @@ impl Make {
                     let floc = self.reading.clone();
                     let names = self.parse_names(&e, true);
                     for n in names {
-                        let dirs = true;
-                        self.read_makefile(&n, w != b"include", floc.clone(), dirs);
+                        self.read_makefile(&n, w != b"include", floc.clone(), true);
                         self.set_line(&base, lno);
                     }
                     continue;
@@ -444,8 +448,6 @@ impl Make {
         self.flush(&mut pend);
         self.cond = saved_cond;
     }
-
-    fn recipe_line_no(&mut self, _l: usize) {}
 
     fn ignoring(&self) -> bool {
         self.cond.iter().any(|c| c.state != 0)
@@ -649,29 +651,21 @@ impl Make {
         // recipe belong to the shell.
         let mut head = raw.to_vec();
         let mut cmd: Option<Bytes> = None;
-        if let Some(i) = find_unquote(&mut head, 0, true, |c| c == b';' || c == b'#') {
+        let split = if raw.contains(&b';') || raw.contains(&b'#') {
+            find_unquote(&mut head, 0, true, |c| c == b';' || c == b'#')
+        } else {
+            None
+        };
+        if let Some(i) = split {
             if head[i] == b';' {
                 cmd = Some(head[i + 1..].to_vec())
             }
             head.truncate(i)
         }
         let head = self.collapse(&head);
-        // find the separator, textually first and then in the expansion
-        let raw_colon = |b: &[u8]| -> Option<usize> {
-            let mut i = 0;
-            while i < b.len() {
-                match b[i] {
-                    b'$' => i = skip_ref(b, i),
-                    b'\\' => i += 2,
-                    b':' => return Some(i),
-                    _ => i += 1,
-                }
-            }
-            None
-        };
+        // find the separator, textually first and then in the expansion;
         // an even run of backslashes leaves the colon active
         let raw_colon = |b: &[u8]| -> Option<usize> {
-            let _ = raw_colon;
             let mut i = 0;
             while i < b.len() {
                 if b[i] == b'$' {
@@ -756,14 +750,15 @@ impl Make {
             return RuleLine::Done;
         }
         let mut deps = self.expand(&rest);
-        if cmd.is_none() {
+        if cmd.is_none() && deps.contains(&b';') {
             if let Some(i) = find_unquote(&mut deps, 0, true, |c| c == b';') {
                 cmd = Some(deps[i + 1..].to_vec());
                 deps.truncate(i);
             }
         }
         let mut pattern = None;
-        if let Some(i) = find_unquote(&mut deps, 0, self.second_expansion, |c| c == b':') {
+        let colon = if deps.contains(&b':') { find_unquote(&mut deps, 0, self.second_expansion, |c| c == b':') } else { None };
+        if let Some(i) = colon {
             let p = deps[..i].to_vec();
             deps = deps[i + 1..].to_vec();
             let ps = self.parse_names(&p, false);
@@ -856,6 +851,9 @@ impl Make {
                     self.fatal_here("empty variable name")
                 }
                 let value = if a.flavor == Flavor::Simple { self.expand(a.value) } else { a.value.to_vec() };
+                if crate::ext::is_ext_var(&name) {
+                    self.feat.vars_used = true
+                }
                 self.patvars.push(PatVar {
                     pat,
                     name: s(&name),
@@ -991,7 +989,8 @@ impl Make {
             }
             made.push(f);
             if p.doc.is_some() {
-                self.files[f].doc = p.doc.clone()
+                self.files[f].doc = p.doc.clone();
+                self.files[f].group = self.feat.group.clone()
             }
             self.files[f].is_target = true;
             self.files[f].builtin = false;
@@ -1037,7 +1036,7 @@ impl Make {
             }
             for d in &mut deps {
                 if d.second.is_none() {
-                    d.file = Some(self.enter(&d.name.clone()));
+                    d.file = Some(self.enter_name(&d.name));
                 }
             }
             let fr = &mut self.files[f];
@@ -1101,7 +1100,7 @@ impl Make {
             }
             Some(d) => self.parse_deps(&d),
         };
-        self.add_pattern_rule(pats, targets.iter().map(|t| s(t)).collect(), deps, cmds, double, true, false);
+        self.add_pattern_rule(pats, targets.iter().map(|t| s(t)).collect(), deps, cmds, double, true);
     }
 
     // ---- name lists ---------------------------------------------------------------------
@@ -1130,6 +1129,20 @@ impl Make {
 
     /// Split a file list: backslash-quoted spaces, `./` stripping, `~`, archives and globs.
     pub fn parse_names(&mut self, t: &[u8], do_glob: bool) -> Vec<Bytes> {
+        if !t.iter().any(|c| matches!(c, b'\\' | b'(' | b'~' | b'*' | b'?' | b'[')) {
+            // ordinary names, as in long generated dependency lists
+            let mut out = Vec::new();
+            for mut n in words(t) {
+                while n.len() > 2 && n.starts_with(b"./") {
+                    n = &n[2..];
+                    while n.first() == Some(&b'/') {
+                        n = &n[1..]
+                    }
+                }
+                out.push(if n.is_empty() { b"./".to_vec() } else { n.to_vec() })
+            }
+            return out;
+        }
         let mut raw: Vec<Bytes> = Vec::new();
         let mut i = 0;
         while i < t.len() {

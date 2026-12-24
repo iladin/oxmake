@@ -196,7 +196,6 @@ impl Make {
                 Some(builtin_cmds(c)),
                 *term,
                 false,
-                true,
             );
         }
     }

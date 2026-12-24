@@ -35,17 +35,23 @@ fn main() {
         libc::pthread_sigmask(libc::SIG_SETMASK, &all, &mut old);
         ORIG_MASK = Some(old)
     }
+    // one malloc arena, grown in big steps: this program is effectively single-threaded
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 1);
+        libc::mallopt(libc::M_TOP_PAD, 1 << 20);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 1 << 28);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 26);
+    }
     let r = std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("cannot start interpreter thread");
     let _ = r.join();
     std::process::exit(2)
 }
 
-fn new_make(argv0: Bytes, prog: String) -> Make {
+fn new_make(prog: String) -> Make {
     let global: VarSet = Default::default();
     let scope: Scope = Rc::new(ScopeNode { set: global.clone(), next: None, next_is_parent: false });
     Make {
         prog,
-        argv0,
         level: 0,
         restarts: 0,
         o: Opts::default(),
@@ -63,7 +69,6 @@ fn new_make(argv0: Bytes, prog: String) -> Make {
         expanding_floc: None,
         var_floc: None,
         finish_count: 0,
-        in_ref_warn: false,
         cond: vec![],
         makefiles: vec![],
         eval_depth: 0,
@@ -73,7 +78,6 @@ fn new_make(argv0: Bytes, prog: String) -> Make {
         posix: false,
         one_shell: false,
         include_dirs: vec![],
-        default_goal_seen: None,
         files: vec![],
         names: Default::default(),
         rules: vec![],
@@ -88,7 +92,6 @@ fn new_make(argv0: Bytes, prog: String) -> Make {
         silent_all: false,
         delete_on_error: false,
         default_file: None,
-        ambiguous_cache: None,
         goals: vec![],
         cur_root: 0,
         ready: Default::default(),
@@ -103,7 +106,6 @@ fn new_make(argv0: Bytes, prog: String) -> Make {
         out: Default::default(),
         loaded: vec![],
         ext_funcs: Default::default(),
-        shuffle_rng: 0,
         feat: Default::default(),
     }
 }
@@ -116,7 +118,7 @@ fn run() {
     }
     let args: Vec<Bytes> = std::env::args_os().map(|a| os_bytes(&a)).collect();
     let argv0 = args.first().cloned().unwrap_or_else(|| b"oxmake".to_vec());
-    let mut boxed = Box::new(new_make(argv0.clone(), lossy(basename(&argv0)).into_owned()));
+    let mut boxed = Box::new(new_make(lossy(basename(&argv0)).into_owned()));
     let m = &mut *boxed;
     load::register(m);
     m.init_signals();
@@ -151,7 +153,6 @@ fn run() {
     }
     m.o.errors.clear();
     m.o.usage = false;
-    let env_overrides_n = m.o.overrides.len();
     let env_evals = std::mem::take(&mut m.o.evals);
     m.o.decode(&args[1..], Src::Command);
     // evals given here run first and also cover the inherited ones when re-invoked
@@ -160,7 +161,6 @@ fn run() {
         evals.push(e)
     }
     m.o.evals = evals;
-    let _ = env_overrides_n;
     let errs = std::mem::take(&mut m.o.errors);
     let (fatal, plain): (Vec<_>, Vec<_>) = errs.into_iter().partition(|e| e.starts_with('!'));
     if let Some(e) = fatal.first() {
@@ -476,7 +476,6 @@ impl Make {
             self.set_global(b".INCLUDE_DIRS", &v, Origin::Default, false);
         }
         let mut t = self.o.flags_text(true);
-        if self.o.no_builtin_vars && !t.starts_with(b"-") {}
         let plain = t.clone();
         let has = self.lookup_global(b"MAKEOVERRIDES").map(|v| {
             if reading || !self.snapped {
@@ -631,11 +630,9 @@ fn read_all(m: &mut Make) {
         }
         if f == b"-" {
             // the temporary copy is never remade
-            let id = m.makefiles.last().map(|x| x.file);
             if let Some(i) = m.makefiles.iter().rposition(|x| x.name[..] == name[..]) {
                 m.makefiles.remove(i);
             }
-            let _ = id;
         }
     }
 }
@@ -697,6 +694,10 @@ fn remake_makefiles(m: &mut Make, args: &[Bytes], start_dir: i32) {
     let mut skipped = Vec::new();
     for i in 0..m.makefiles.len() {
         let f = m.resolve(m.makefiles[i].file);
+        if !matches!(m.makefiles[i].errno, 0 | libc::ENOENT) {
+            // present but unreadable is as good as missing: a rule may be able to replace it
+            m.set_mtime(f, mt::NONE)
+        }
         m.makefiles[i].mtime = m.mtime(f, false);
         // a file read before it could be stat'ed as itself keeps its search result
         let x = &m.files[f];
@@ -719,7 +720,6 @@ fn remake_makefiles(m: &mut Make, args: &[Bytes], start_dir: i32) {
         }
         goals.push(Goal { file: f, changed: false, done: false, wait: false, makefile: Some(i) })
     }
-    let loaded_goal: Vec<FileId> = goals.iter().map(|g| g.file).filter(|f| m.files[*f].loaded).collect();
     m.rebuilding_makefiles = true;
     let always = m.o.always_make;
     m.o.always_make &= m.restarts == 0;
@@ -728,13 +728,10 @@ fn remake_makefiles(m: &mut Make, args: &[Bytes], start_dir: i32) {
     if !goals.iter().any(|g| m.files[g.file].cmd_target) {
         (m.o.just_print, m.o.question, m.o.touch) = (false, false, false)
     }
-    let _ = loaded_goal;
-    let order: Vec<FileId> = goals.iter().map(|g| g.file).collect();
-    let st = m.update_goals(goals);
+    m.update_goals(goals);
     (m.o.just_print, m.o.question, m.o.touch) = flags;
     m.o.always_make = always;
     m.rebuilding_makefiles = false;
-    let _ = order;
     let mut changed = false;
     let mut failed = false;
     for i in 0..m.makefiles.len() {
@@ -765,7 +762,6 @@ fn remake_makefiles(m: &mut Make, args: &[Bytes], start_dir: i32) {
             failed = true
         }
     }
-    let _ = st;
     if failed {
         m.die(2)
     }
@@ -798,9 +794,7 @@ fn reexec(m: &mut Make, args: &[Bytes], start_dir: i32) -> ! {
     }
     unsafe { libc::fchdir(start_dir) };
     let envc = job::c_env(env);
-    let cmd = m.expand(b"$(MAKE_COMMAND)");
     let prog = args[0].clone();
-    let _ = cmd;
     let av: Vec<_> = argv.iter().map(|a| cstr(a)).collect();
     let mut ap: Vec<*const libc::c_char> = av.iter().map(|a| a.as_ptr()).collect();
     ap.push(std::ptr::null());
