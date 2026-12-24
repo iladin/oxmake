@@ -304,6 +304,10 @@ export class Field {
     if (i === GIT) this.barnGoal = 1;
     if (now) { this.state[i * 4] = 1; this.state[i * 4 + 1] = 0; if (i === GIT) this.barnUp = 1; }
   }
+  undo(i, withered) {
+    this.goal[i] = 0; this.wither[i] = withered ? 1 : 0;
+    if (i === GIT) this.barnGoal = 0;
+  }
   resize() {
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight, c = this.camera;
     if (!w || !h) return;
