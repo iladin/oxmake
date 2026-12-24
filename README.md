@@ -17,7 +17,7 @@ suite and observed behaviour, not from GNU make's source.
 | Linux kernel, `tinyconfig` | `vmlinux` byte-identical, clean and incremental |
 | Lua | binary byte-identical |
 | git, zstd | same build log, line for line |
-| Differential fuzzing, serial | 3,000 random makefiles: 16 differ, in rebuild order under a bare `.SECONDARY:` or `--trace` wording |
+| Differential fuzzing, serial | 3,000 random makefiles: 16 differ. Causes: `--trace` wording, and a bare `.SECONDARY:`, which can change rebuild order and occasionally rebuilds a stale order-only file GNU make would skip |
 | Differential fuzzing, `-j4` | 1,500 random makefiles, no differences in exit codes or files |
 
 The 8 failing checks expect names in GNU make's internal hash order (`rm a.15 a.1`,
