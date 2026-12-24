@@ -316,6 +316,9 @@ fn f13_list() {
         d.ok(&["--list"]),
         "Build:\n  all   Compile everything\n\nQuality:\n  test  Run the tests\n  lint  Check style\n"
     );
+    // a heading right after a rule belongs to the next rule, not the one still open
+    let d = Dir::new("##@ A\nx: ; : ## one\n##@ B\ny: ; : ## two\n");
+    assert_eq!(d.ok(&["--list"]), "A:\n  x  one\n\nB:\n  y  two\n");
     let d = Dir::new("a: b ; :\nb: ; :\n");
     assert_eq!(d.ok(&["--list"]), "  a\n  b\n");
 }

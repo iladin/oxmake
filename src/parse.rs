@@ -31,6 +31,7 @@ struct VarMod<'a> {
 struct Pending {
     targets: Vec<Bytes>,
     grouped: bool,
+    group: Option<Str>,
     double: bool,
     pattern: Option<Pat>,
     deps: Option<Bytes>,
@@ -797,6 +798,7 @@ impl Make {
         RuleLine::Rule(Box::new(Pending {
             targets,
             grouped,
+            group: self.feat.group.clone(),
             double,
             pattern,
             deps: has_deps.then_some(deps),
@@ -990,7 +992,7 @@ impl Make {
             made.push(f);
             if p.doc.is_some() {
                 self.files[f].doc = p.doc.clone();
-                self.files[f].group = self.feat.group.clone()
+                self.files[f].group = p.group.clone()
             }
             self.files[f].is_target = true;
             self.files[f].builtin = false;
