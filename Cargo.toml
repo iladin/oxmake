@@ -1,0 +1,21 @@
+[package]
+name = "oxmake"
+version = "0.1.0"
+edition = "2021"
+description = "GNU make rewritten in Rust, with 20 extra features"
+license = "MIT"
+readme = "README.md"
+build = "build.rs"
+
+[[bin]]
+name = "oxmake"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+debug = 1
+panic = "abort"
+codegen-units = 4
