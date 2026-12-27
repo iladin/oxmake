@@ -1,6 +1,6 @@
-@font-face{font-family:"Hepta Slab";src:url(fonts/hepta-slab.woff2);font-weight:1 900;font-display:block}
-@font-face{font-family:"Hanken Grotesk";src:url(fonts/hanken-grotesk.woff2);font-weight:100 900;font-display:swap}
-@font-face{font-family:"Spline Sans Mono";src:url(fonts/spline-sans-mono.woff2);font-weight:300 700;font-display:swap}
+@font-face{font-family:"Hepta Slab";src:url(../fonts/hepta-slab.woff2);font-weight:1 900;font-display:block}
+@font-face{font-family:"Hanken Grotesk";src:url(../fonts/hanken-grotesk.woff2);font-weight:100 900;font-display:swap}
+@font-face{font-family:"Spline Sans Mono";src:url(../fonts/spline-sans-mono.woff2);font-weight:300 700;font-display:swap}
 :root{--sky:#bfd6e4;--soil:#4a0f17;--deep:#30080e;--wheat:#e9b03a;--paper:#eef3f5;--ink:#25080c;--mute:#6a4a4c;--bone:#f6ebda;
   --slab:"Hepta Slab",Rockwell,serif;--code:"Spline Sans Mono",ui-monospace,monospace;--gut:clamp(1.15rem,4.5vw,4.5rem)}
 *{box-sizing:border-box;margin:0}

@@ -2,7 +2,10 @@
 
 GNU make rewritten in Rust, plus 73 features make doesn't have, including time-travel debugging
 and an MCP server for AI tools. Drop-in: existing makefiles run
-unchanged, and every extra is opt-in. See it plough through git's build: https://iladin.github.io/oxmake/
+unchanged, and every extra is opt-in. 
+
+New to dependency graphs? Nine short interactive lessons, in space: https://iladin.github.io/oxmake/
+All the features, and an ox ploughing through git's build: https://iladin.github.io/oxmake/field/
 
     cargo install --git https://github.com/iladin/oxmake
 
@@ -215,6 +218,6 @@ build/%.o: src/%.c
 `parse` reads makefiles, `expand` and `vars` handle variables and functions, `rules` finds implicit
 rules, `remake` decides what is stale, `job` runs recipes and the jobserver, `ext/` holds the extras (`record` and `rewind` for time travel, `mcp`, `diagnose`).
 
-`site/` is the project page (`npm install && npm run build`, then publish `dist/` to `gh-pages`).
+`site/` is the project page (`npm install && npm test && npm run build`, then publish `dist/` to `gh-pages`).
 
 MIT licensed.
