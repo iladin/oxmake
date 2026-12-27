@@ -19,7 +19,7 @@ h2{font:800 clamp(2rem,4.6vw,3.6rem)/1.08 var(--slab);letter-spacing:-.03em;text
 h1{position:absolute;left:0;top:0;text-align:center;font:850 22vw/1 var(--slab);letter-spacing:-.03em;color:var(--soil);white-space:nowrap}
 .intro{position:absolute;inset:clamp(1rem,2.6vh,1.75rem) var(--gut) auto;display:flex;justify-content:space-between;gap:2rem;pointer-events:none}
 .intro p{max-width:62ch;font-weight:500;line-height:1.45}
-.intro nav{display:flex;gap:1.5rem;font-weight:600;pointer-events:auto}
+.intro nav a{white-space:nowrap}.intro nav{display:flex;gap:1.5rem;font-weight:600;pointer-events:auto}
 .bare canvas{display:none}.bare h1{top:auto;bottom:-.13em;width:100%;font-size:21vw}
 .tag{position:absolute;left:0;top:0;pointer-events:none;background:var(--deep);color:var(--bone);padding:.35rem .6rem;font:500 .8125rem/1.35 var(--code);max-width:min(22rem,80vw);white-space:pre-line;overflow-wrap:anywhere}
 .tag.sign{background:#d9ae6c;color:var(--deep);font-weight:600;padding:.3rem .7rem;box-shadow:inset 0 -3px #b98a49}

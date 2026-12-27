@@ -263,25 +263,32 @@ function follow(i) {
     : `${f(i)} names ${plural(direct, 'file')}. It depends on <strong>${all.toLocaleString('en')}</strong>, so ${(all - direct).toLocaleString('en')} are transitive.${far < 99 ? ` Showing ${n}.` : chain}`);
 }
 
-function go(which, again) {
+/** The words of a lesson, which don't have to wait for the 3D code. */
+function words(which) {
   const k = Math.max(0, LESSONS.findIndex(l => l.id === which)), l = LESSONS[k];
-  if (l === lesson && !again) return;
-  stop(); lesson = l; picked = -1; tools.replaceChildren(); out.replaceChildren();
   $('title').textContent = l.name; text.innerHTML = l.html; $('count').textContent = `${k + 1} of ${LESSONS.length}`;
   $('back').disabled = k === 0; const n = LESSONS[k + 1]; $('next').hidden = !n; if (n) $('next').textContent = `Next: ${n.name}`;
-  $('back').onclick = () => go(LESSONS[k - 1].id); $('next').onclick = () => go(n.id);
+  $('back').onclick = () => { location.hash = LESSONS[k - 1].id; }; $('next').onclick = () => { location.hash = n.id; };
   document.querySelectorAll('#menu a').forEach((a, j) => j === k ? a.setAttribute('aria-current', 'step') : a.removeAttribute('aria-current')); $('lessons').open = false;
+  return l;
+}
+function go(which, again) {
+  if (LESSONS[Math.max(0, LESSONS.findIndex(l => l.id === which))] === lesson && !again) return;
+  stop(); picked = -1; tools.replaceChildren(); out.replaceChildren();
+  const l = lesson = words(which);
   $('panel').scrollTop = 0;
   if (!again) history.replaceState(null, '', `${location.search}#${l.id}`);
   l.enter();
 }
 $('menu').append(...LESSONS.map(l => { const a = el('a', { href: `#${l.id}`, textContent: l.name }); return el('li', {}, a); }));
-addEventListener('hashchange', () => go(location.hash.slice(1)));
+words(location.hash.slice(1));
+let ready = false;
+addEventListener('hashchange', () => ready ? go(location.hash.slice(1)) : words(location.hash.slice(1)));
 
 // ---- the scene ----
 async function launch() {
   const { Space } = await import('./scene.js');
-  space = new Space(canvas, { low: innerWidth < 760 || matchMedia('(pointer: coarse)').matches, calm });
+  ready = true; space = new Space(canvas, { low: innerWidth < 760 || matchMedia('(pointer: coarse)').matches, calm });
   space.resize();
   const tip = $('tip');
   let down = null;
@@ -306,5 +313,5 @@ async function launch() {
   new IntersectionObserver(([e]) => { seen = e.isIntersecting; gate(); }).observe(stage); document.addEventListener('visibilitychange', gate);
 }
 launch().catch(err => {
-  console.error(err); space = null; stage.classList.add('bare'); $('reset').hidden = true; lesson = null; go(location.hash.slice(1));
+  console.error(err); ready = true; space = null; stage.classList.add('bare'); $('reset').hidden = true; lesson = null; go(location.hash.slice(1));
 });
