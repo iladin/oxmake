@@ -83,6 +83,7 @@ like secrets are blanked first, which is a safety net and not a guarantee. oxmak
 | `.CACHE: %.o` or `--cache[=DIR]` | Restores outputs built before from the same inputs and recipe |
 | `%.o: .DEPFILE = $*.d` | Reads compiler-written dependencies; a deleted header causes a rebuild, not an error |
 | `%.o: .CACHE_KEY = $(shell cc --version)` | Adds anything you like to the cache key |
+| `.CACHE_ROOTS = $(CURDIR)` | Leaves these directories out of the cache key, so checkouts at different paths share entries |
 | `--cache-stats`, `--cache-prune=30d` or `=5G` | Shows or trims the cache, least recently used first |
 | `--changed[=REF]` | Builds only targets affected by git changes since `REF` |
 | `--only app` | Runs just that recipe, ignoring its prerequisites |
@@ -196,6 +197,10 @@ build/%.o: src/%.c
 - **Cache:** the key covers the target, the expanded recipe and every known prerequisite. It does not
   cover the compiler version or the environment; add those with `.CACHE_KEY`. Give C targets a `.DEPFILE`, or a header change can
   be missed. It only shrinks when you run `--cache-prune`; default location is `~/.cache/oxmake`.
+- **`.CACHE_ROOTS`** replaces each listed directory with a marker wherever it starts a path in a target or
+  prerequisite name, the expanded recipe, `.CACHE_KEY` or a `.DEPFILE`, then hashes the result. List only
+  directories whose path doesn't end up in the outputs: debug info, `__FILE__`, rpaths and generated scripts
+  often record it, and a cached copy would carry the first checkout's path.
 - **`.TRACK_RECIPES`** expands recipes to compare them, so a `$(shell)` in a recipe also runs on no-op
   builds. Recipes that use `$(eval)`, `$(file)` or `$(info)` are compared unexpanded.
 - **State** for content hashes, recipes and timings is kept in `.oxmake.state`. Safe to delete; add it to `.gitignore`.

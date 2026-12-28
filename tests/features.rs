@@ -85,6 +85,61 @@ fn f03_build_cache() {
 }
 
 #[test]
+fn f03_cache_roots_share_entries_across_directories() {
+    let mk = |roots: &str| {
+        format!(".CACHE: out\n{roots}\nout: in ; cd $(CURDIR) && cp $(CURDIR)/$< $(CURDIR)/$@; echo ran >> log\n")
+    };
+    let store = Dir::new("");
+    let c = format!("--cache={}", store.0.join("store").display());
+    // without .CACHE_ROOTS the absolute path makes each directory its own entry
+    let (a, b) = (Dir::new(&mk("")), Dir::new(&mk("")));
+    for d in [&a, &b] {
+        d.put("in", "same");
+    }
+    a.ok(&[&c]);
+    assert!(!b.ok(&[&c]).contains("cached"));
+    assert_eq!(b.get("log"), "ran\n");
+    let (a, b) = (Dir::new(&mk(".CACHE_ROOTS = $(CURDIR)")), Dir::new(&mk(".CACHE_ROOTS = $(CURDIR)")));
+    for d in [&a, &b] {
+        d.put("in", "shared");
+    }
+    a.ok(&[&c]);
+    assert!(b.ok(&[&c]).contains("cached out"));
+    assert_eq!(b.get("out"), "shared");
+    assert!(!b.has("log"));
+    // the content still decides
+    let d = Dir::new(&mk(".CACHE_ROOTS = $(CURDIR)"));
+    d.put("in", "other");
+    assert!(!d.ok(&[&c]).contains("cached"));
+}
+
+#[test]
+fn f03_cache_roots_map_discovered_headers() {
+    if !has_program("cc") {
+        return;
+    }
+    let mk = ".CACHE: %.o\n.CACHE_ROOTS = $(CURDIR)\n%.o: .DEPFILE = $*.d\n%.o: %.c ; cc -I$(CURDIR)/inc -MMD -c -o $@ $(CURDIR)/$<\nall: a.o\n";
+    let store = Dir::new("");
+    let c = format!("--cache={}", store.0.join("store").display());
+    let new = |x: &str| {
+        let d = Dir::new(mk);
+        std::fs::create_dir(d.0.join("inc")).unwrap();
+        d.put("a.c", "#include \"a.h\"\nint x = X;\n");
+        d.put("inc/a.h", &format!("#define X {x}\n"));
+        d
+    };
+    let a = new("1");
+    a.ok(&[&c, "all"]);
+    // the depfile names a.h by its absolute path; another checkout's copy must be the one checked
+    assert!(a.get("a.d").contains(&a.0.display().to_string()));
+    let b = new("2");
+    assert!(!b.ok(&[&c, "all"]).contains("cached"), "served a stale object");
+    let c2 = new("1");
+    assert!(c2.ok(&[&c, "all"]).contains("cached a.o"));
+    assert_eq!(std::fs::read(c2.0.join("a.o")).unwrap(), std::fs::read(a.0.join("a.o")).unwrap());
+}
+
+#[test]
 fn f03_cache_respects_discovered_headers() {
     if !has_program("cc") {
         return;
