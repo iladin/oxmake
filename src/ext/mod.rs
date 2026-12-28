@@ -83,6 +83,7 @@ pub struct Feat {
     pub depfiled: Set<FileId>,
     pub db: db::Db,
     pub recipe_hash: Map<FileId, String>,
+    pub recipe_text: Map<FileId, Bytes>,
     pub events: Vec<Event>,
     pub t0: Option<Instant>,
     pub total: Option<usize>,
@@ -138,7 +139,7 @@ pub fn is_ext_var(n: &[u8]) -> bool {
     n.first() == Some(&b'.') && (matches!(
             n,
             b".DEPFILE" | b".TIMEOUT" | b".RETRIES" | b".POOL" | b".CONFIRM" | b".WORKDIR" | b".MEMORY" | b".NICE" | b".LOCK"
-                | b".PASS_ENV" | b".ON_FAIL" | b".CACHE_KEY"
+                | b".PASS_ENV" | b".ON_FAIL" | b".CACHE_KEY" | b".CACHE_ROOTS"
         ) || n.starts_with(b".POOL."))
 }
 
@@ -273,6 +274,15 @@ impl Make {
         if let Some(h) = self.feat.recipe_hash.get(&f) {
             return h.clone();
         }
+        let h = hash::hex(&self.recipe_text(f));
+        self.feat.recipe_hash.insert(f, h.clone());
+        h
+    }
+    /// The recipe as it would run: expanded, unless expanding it twice would have side effects.
+    pub fn recipe_text(&mut self, f: FileId) -> Bytes {
+        if let Some(t) = self.feat.recipe_text.get(&f) {
+            return t.clone();
+        }
         let c = self.files[f].cmds.clone().unwrap();
         let effects = [&b"$(eval"[..], b"$(file", b"$(info", b"$(warning", b"$(error", b"${eval", b"${file"];
         let text = if effects.iter().any(|e| find(&c.text, e).is_some()) {
@@ -289,9 +299,8 @@ impl Make {
             self.in_file_scope(Some(f), |m| m.set_automatic(f, false));
             l.into_iter().map(|x| x.0).collect::<Vec<_>>().join(&b'\n')
         };
-        let h = hash::hex(&text);
-        self.feat.recipe_hash.insert(f, h.clone());
-        h
+        self.feat.recipe_text.insert(f, text.clone());
+        text
     }
     /// Content hashes of every real prerequisite; `None` if any can't be hashed.
     pub fn hash_deps(&mut self, f: FileId) -> Option<Vec<(Str, String)>> {
